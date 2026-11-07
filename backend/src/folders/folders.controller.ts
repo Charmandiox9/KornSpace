@@ -8,6 +8,7 @@ import { SessionJwtGuard } from '../auth/session-jwt.guard';
 import type { StoredFileResponse } from '../files/file.types';
 import type { FolderContentsResponse, FolderResponse } from './folder.types';
 import { PermissionRoleDto, ResourcePermissionDto } from './permission.dto';
+import { GrantResultDto, InvitationDto } from '../sharing/sharing.dto';
 import { FoldersService } from './folders.service';
 
 export class RenameFolderDto {
@@ -71,9 +72,6 @@ class FolderEditorDto extends PermissionRoleDto {
   @ApiProperty({ description: 'Correo o usuario exacto del editor.' })
   @IsString() @MinLength(3) @MaxLength(255) identifier!: string;
 }
-class FolderEditorResponseDto {
-  @ApiProperty({ format: 'uuid' }) userId!: string;
-}
 
 @Controller('folders')
 @UseGuards(SessionJwtGuard)
@@ -116,10 +114,27 @@ export class FoldersController {
 
   @Put([':id/editors', ':id/permissions'])
   @ApiOperation({ summary: 'Concede lectura o edición a la carpeta y sus descendientes; sólo propietario' })
-  @ApiOkResponse({ type: FolderEditorResponseDto })
+  @ApiOkResponse({ type: GrantResultDto, description: 'GRANTED si la cuenta existe; INVITED si el correo aún no tiene cuenta y queda una invitación pendiente de 30 días.' })
   @ApiNotFoundResponse({ description: 'Carpeta no propia o destinatario no único.' })
+  @ApiBadRequestResponse({ description: 'Correo inválido, rol no admitido o intento de compartir contigo mismo.' })
   grant(@Param('id', new ParseUUIDPipe()) id: string, @Body() input: FolderEditorDto, @CurrentUser() user: AuthenticatedUserContext) {
     return this.foldersService.grantEditor(id, user.userId, input.identifier, input.role);
+  }
+
+  @Get(':id/invitations')
+  @ApiOperation({ summary: 'Lista las invitaciones pendientes por correo de una carpeta propia' })
+  @ApiOkResponse({ type: InvitationDto, isArray: true })
+  @ApiNotFoundResponse({ description: 'Carpeta inexistente o no propia.' })
+  listInvitations(@Param('id', new ParseUUIDPipe()) id: string, @CurrentUser() user: AuthenticatedUserContext) {
+    return this.foldersService.listInvitations(id, user.userId);
+  }
+
+  @Delete(':id/invitations/:invitationId') @HttpCode(204)
+  @ApiOperation({ summary: 'Cancela una invitación pendiente; sólo propietario' })
+  @ApiNoContentResponse({ description: 'Invitación cancelada.' })
+  @ApiNotFoundResponse({ description: 'Carpeta no propia o invitación inexistente.' })
+  revokeInvitation(@Param('id', new ParseUUIDPipe()) id: string, @Param('invitationId', new ParseUUIDPipe()) invitationId: string, @CurrentUser() user: AuthenticatedUserContext) {
+    return this.foldersService.revokeInvitation(id, user.userId, invitationId);
   }
 
   @Patch(':id/permissions/:userId') @HttpCode(204)

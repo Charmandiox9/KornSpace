@@ -75,7 +75,7 @@ function setEnvironment(values: Record<string, string | undefined>): () => void 
   };
 }
 
-function createAuthHarness(state: OAuthStateRecord | null) {
+function createAuthHarness(state: OAuthStateRecord | null, sharing?: { claimForUser: (user: { id: string; email: string }) => Promise<number> }) {
   const stateKey = `${oauthStateKeyPrefix}valid-state`;
   let savedSessionKey: string | null = null;
   let refreshedSession: { key: string; ttlSeconds: number } | null = null;
@@ -122,6 +122,7 @@ function createAuthHarness(state: OAuthStateRecord | null) {
     prismaStub as unknown as PrismaService,
     redisStub as unknown as RedisService,
     jwtStub as unknown as JwtService,
+    sharing as never,
   );
   const controller = new AuthController(service);
   return {
@@ -334,4 +335,63 @@ test('an expired or missing Redis session cannot be refreshed', async () => {
   } as never;
 
   await assert.rejects(guard.canActivate(context), UnauthorizedException);
+});
+
+const googleLoginEnvironment = {
+  GOOGLE_OAUTH_CLIENT_ID: 'google-client-id',
+  GOOGLE_OAUTH_CLIENT_SECRET: 'google-client-secret',
+  GOOGLE_OAUTH_REDIRECT_URI: 'http://localhost/api/auth/google/callback',
+  JWT_SECRET: 'j'.repeat(40),
+};
+
+function googleIdentity(emailVerified: boolean) {
+  return {
+    getToken: async () => ({ tokens: { id_token: 'google-id-token' } }),
+    verifyIdToken: async () => ({
+      getPayload: () => ({ sub: 'google-subject', email: 'Invitada@Example.com', email_verified: emailVerified, nonce: validOAuthState.nonce, name: 'Invitada' }),
+    }),
+  };
+}
+
+test('Google login resolves pending share invitations for the verified email', async () => {
+  const restoreEnvironment = setEnvironment(googleLoginEnvironment);
+  const restoreOAuthClient = mockOAuthClient(googleIdentity(true));
+  const claims: { id: string; email: string }[] = [];
+  const harness = createAuthHarness(validOAuthState, { claimForUser: async (user) => { claims.push(user); return 1; } });
+  try {
+    await harness.service.completeGoogleLogin('google-auth-code', 'valid-state');
+    assert.deepEqual(claims, [{ id: 'user-1', email: 'Invitada@Example.com' }]);
+  } finally {
+    restoreOAuthClient();
+    restoreEnvironment();
+  }
+});
+
+test('Google login never resolves invitations for an unverified email', async () => {
+  const restoreEnvironment = setEnvironment(googleLoginEnvironment);
+  const restoreOAuthClient = mockOAuthClient(googleIdentity(false));
+  let claimed = false;
+  const harness = createAuthHarness(validOAuthState, { claimForUser: async () => { claimed = true; return 1; } });
+  try {
+    await assert.rejects(harness.service.completeGoogleLogin('google-auth-code', 'valid-state'), UnauthorizedException);
+    assert.equal(claimed, false);
+    assert.equal(harness.upsertedUser, false);
+  } finally {
+    restoreOAuthClient();
+    restoreEnvironment();
+  }
+});
+
+test('Google login still succeeds when resolving invitations fails', async () => {
+  const restoreEnvironment = setEnvironment(googleLoginEnvironment);
+  const restoreOAuthClient = mockOAuthClient(googleIdentity(true));
+  const harness = createAuthHarness(validOAuthState, { claimForUser: async () => { throw new Error('database unavailable'); } });
+  try {
+    const result = await harness.service.completeGoogleLogin('google-auth-code', 'valid-state');
+    assert.equal(result.accessToken, 'kornspace-signed-access-token');
+    assert.ok(harness.savedSessionKey?.startsWith('kornspace:session:'));
+  } finally {
+    restoreOAuthClient();
+    restoreEnvironment();
+  }
 });

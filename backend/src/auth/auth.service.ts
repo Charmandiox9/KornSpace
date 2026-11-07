@@ -1,5 +1,7 @@
 import {
   Injectable,
+  Logger,
+  Optional,
   ConflictException,
   ServiceUnavailableException,
   UnauthorizedException,
@@ -9,6 +11,7 @@ import { CodeChallengeMethod, OAuth2Client } from 'google-auth-library';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { RedisService } from '../redis/redis.service';
+import { SharingService } from '../sharing/sharing.service';
 import { createSessionKey, jwtAudience, jwtIssuer, oauthStateKeyPrefix, oauthStateTtlSeconds } from './auth.constants';
 import type {
   AccessTokenPayload,
@@ -32,6 +35,7 @@ export class AuthService {
     private readonly prisma: PrismaService,
     private readonly redis: RedisService,
     private readonly jwtService: JwtService,
+    @Optional() private readonly sharing?: SharingService,
   ) {}
 
   async createGoogleAuthorizationUrl(): Promise<string> {
@@ -117,6 +121,9 @@ export class AuthService {
       },
       select: { id: true },
     });
+    // El correo ya viene verificado por Google (email_verified === true): las
+    // invitaciones pendientes a ese correo se convierten en permisos.
+    await this.claimInvitations(user.id, identity.email);
 
     const sessionId = randomBytes(32).toString('base64url');
     const jwtId = randomUUID();
@@ -134,6 +141,16 @@ export class AuthService {
       sessionTtlSeconds: this.sessionTtlSeconds,
       accessTtlSeconds: this.accessTtlSeconds,
     };
+  }
+
+  private async claimInvitations(userId: string, email: string): Promise<void> {
+    try {
+      await this.sharing?.claimForUser({ id: userId, email });
+    } catch (error: unknown) {
+      // Un fallo al resolver invitaciones no debe impedir el inicio de sesión; se
+      // reintentará en el siguiente. No se registran correos ni identificadores.
+      new Logger(AuthService.name).warn(`No se pudieron resolver las invitaciones pendientes (${error instanceof Error ? error.name : 'error'}).`);
+    }
   }
 
   async getCurrentUser(userId: string): Promise<PublicUserResponse> {

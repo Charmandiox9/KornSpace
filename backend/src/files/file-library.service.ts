@@ -4,6 +4,8 @@ import type { FileRole } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { fileAccess, nameConflict, validateFileName } from './file-policy';
 import type { ShareRecipient } from './file.types';
+import { looksLikeEmail, SharingService } from '../sharing/sharing.service';
+import type { GrantResult, InvitationView } from '../sharing/sharing.types';
 
 export interface LibraryFilters {
   search?: string;
@@ -17,7 +19,7 @@ export interface LibraryFilters {
 
 @Injectable()
 export class FileLibraryService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly prisma: PrismaService, private readonly sharing: SharingService = new SharingService(prisma)) {}
 
   async storage(userId: string) {
     const records = await this.prisma.storedFile.findMany({ where: { ownerId: userId }, include: { folder: { select: { id: true, name: true } } }, orderBy: [{ sizeBytes: 'desc' }, { id: 'asc' }] });
@@ -69,25 +71,59 @@ export class FileLibraryService {
     await this.prisma.fileVisit.upsert({ where: { fileId_userId: { fileId: id, userId } }, create: { fileId: id, userId }, update: { openedAt: new Date() } });
   }
 
-  async resolveRecipient(id: string, userId: string, identifier: string): Promise<ShareRecipient> {
-    const file = await this.prisma.storedFile.findFirst({ where: { id, ownerId: userId, deletedAt: null, deletionPending: false } });
+  private async ownedFile(id: string, ownerId: string) {
+    const file = await this.prisma.storedFile.findFirst({ where: { id, ownerId, deletedAt: null, deletionPending: false } });
     if (!file) throw new NotFoundException('No se encontró el archivo.');
-    const value = identifier.trim();
-    if (value.length < 3 || value.length > 255) throw new BadRequestException('Indica un correo o nombre de usuario válido.');
-    const emailLookup = value.includes('@') && !value.startsWith('@');
-    const recipients = await this.prisma.user.findMany({
-      where: { id: { not: userId }, ...(emailLookup ? { email: { equals: value, mode: 'insensitive' } } : { username: { equals: value.replace(/^@/u, ''), mode: 'insensitive' } }) },
-      select: { id: true, username: true, email: true, name: true }, take: 2,
-    });
-    if (recipients.length !== 1) throw new NotFoundException('No se encontró un destinatario válido.');
-    const recipient = recipients[0];
-    return { userId: recipient.id, username: recipient.username, email: recipient.email, name: recipient.name };
+    return file;
   }
 
-  async grant(id: string, userId: string, identifier: string, role: 'READER' | 'EDITOR', expectedRecipientId?: string) {
-    const recipient = await this.resolveRecipient(id, userId, identifier);
+  /** Cuentas que coinciden exactamente con el correo o usuario; nunca coincidencias parciales. */
+  private async findRecipients(userId: string, identifier: string): Promise<ShareRecipient[]> {
+    const emailLookup = looksLikeEmail(identifier);
+    const users = await this.prisma.user.findMany({
+      where: { id: { not: userId }, ...(emailLookup ? { email: { equals: identifier, mode: 'insensitive' } } : { username: { equals: identifier.replace(/^@/u, ''), mode: 'insensitive' } }) },
+      select: { id: true, username: true, email: true, name: true }, take: 2,
+    });
+    return users.map((user) => ({ userId: user.id, username: user.username, email: user.email, name: user.name }));
+  }
+
+  private cleanIdentifier(identifier: string): string {
+    const value = identifier.trim();
+    if (value.length < 3 || value.length > 255) throw new BadRequestException('Indica un correo o nombre de usuario válido.');
+    return value;
+  }
+
+  async resolveRecipient(id: string, userId: string, identifier: string): Promise<ShareRecipient> {
+    await this.ownedFile(id, userId);
+    const recipients = await this.findRecipients(userId, this.cleanIdentifier(identifier));
+    if (recipients.length !== 1) throw new NotFoundException('No se encontró un destinatario válido.');
+    return recipients[0];
+  }
+
+  /**
+   * Concede lectura o edición. Si el identificador es un correo sin cuenta, deja una
+   * invitación pendiente de 30 días que se resuelve al iniciar sesión con ese correo.
+   */
+  async grant(id: string, userId: string, identifier: string, role: 'READER' | 'EDITOR', expectedRecipientId?: string): Promise<GrantResult> {
+    await this.ownedFile(id, userId);
+    const value = this.cleanIdentifier(identifier);
+    const recipients = await this.findRecipients(userId, value);
+    if (recipients.length === 0 && looksLikeEmail(value) && !expectedRecipientId) return this.sharing.invite({ kind: 'file', id }, userId, value, role);
+    if (recipients.length !== 1) throw new NotFoundException('No se encontró un destinatario válido.');
+    const recipient = recipients[0];
     if (expectedRecipientId && recipient.userId !== expectedRecipientId) throw new ConflictException('El destinatario cambió. Compruébalo antes de compartir.');
-    return this.prisma.filePermission.upsert({ where: { fileId_userId: { fileId: id, userId: recipient.userId } }, create: { fileId: id, userId: recipient.userId, role }, update: { role }, select: { userId: true, role: true } });
+    const permission = await this.prisma.filePermission.upsert({ where: { fileId_userId: { fileId: id, userId: recipient.userId } }, create: { fileId: id, userId: recipient.userId, role }, update: { role }, select: { userId: true, role: true } });
+    return { status: 'GRANTED', role: permission.role, userId: permission.userId, invitationId: null, email: null, expiresAt: null };
+  }
+
+  async listInvitations(id: string, ownerId: string): Promise<InvitationView[]> {
+    await this.ownedFile(id, ownerId);
+    return this.sharing.listPending({ kind: 'file', id });
+  }
+
+  async revokeInvitation(id: string, ownerId: string, invitationId: string): Promise<void> {
+    await this.ownedFile(id, ownerId);
+    await this.sharing.revoke({ kind: 'file', id }, invitationId);
   }
 
   async listPermissions(id: string, ownerId: string): Promise<ResourcePermission[]> {

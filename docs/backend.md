@@ -33,6 +33,15 @@ Desde la raíz:
 - `GET /api/files/uploads/:operationId`: consulta un intento de carga del usuario autenticado.
 - `DELETE /api/files/uploads/:operationId`: solicita su cancelación de forma idempotente; no elimina cargas que ya empezaron a confirmarse.
 
+### Compartir y revocar acceso
+
+Archivos (`/api/files/:id/...`) y carpetas (`/api/folders/:id/...`) comparten el mismo contrato; sólo su propietario puede usarlo y un recurso ajeno responde 404 igual que uno inexistente.
+
+- `PUT /permissions` `{ identifier, role }` concede `READER` o `EDITOR` por correo o `@usuario` exacto. Responde `status: "GRANTED"` si la cuenta existe o `status: "INVITED"` si es un correo sin cuenta (invitación pendiente de 30 días; los usuarios sin cuenta sólo se invitan por correo). Rechaza roles arbitrarios, correos inválidos y compartir contigo mismo (400).
+- `GET /permissions` lista concesiones directas y heredadas; `PATCH /permissions/:userId` cambia una directa; `DELETE /permissions/:userId` la revoca. El acceso y las descargas dejan de funcionar en la siguiente solicitud.
+- `GET /invitations` lista las invitaciones pendientes; `DELETE /invitations/:invitationId` cancela una.
+- Al iniciar sesión con un correo verificado, sus invitaciones vigentes se convierten en permisos (ver [PostgreSQL y Prisma](database-prisma.md)).
+
 Todas las rutas de archivos requieren JWT y sesión activa; el propietario siempre se toma de la identidad autenticada, nunca del cuerpo o la URL. Las respuestas tipadas de carga reflejan el estado: hasta 10 MiB queda `AVAILABLE` con checksum calculado; sobre 10 MiB queda `PROCESSING` sin checksum hasta que el worker lo procese. La ruta de salud y el inicio OAuth son públicos.
 
 El tamaño máximo predeterminado de archivo es 100 MiB (`FILE_MAX_SIZE_BYTES` puede ajustarlo; al cambiarlo también debe ajustarse el límite de Nginx). Al excederlo se devuelve HTTP 413. La solicitud inválida o vacía devuelve HTTP 400; una sesión ausente o inválida devuelve HTTP 401. Si S3, PostgreSQL o SQS no están disponibles, la API devuelve HTTP 503 y trata de eliminar el objeto/registro ya creado para evitar residuos. Nginx está configurado para aceptar hasta 100 MiB.
