@@ -53,6 +53,12 @@ export class FoldersService {
     throw new ServiceUnavailableException('No fue posible modificar la carpeta. Puedes reintentar.');
   }
 
+  /** Metadatos de una carpeta que el usuario puede ver, con su rol efectivo. */
+  async folderMetadata(id: string, userId: string): Promise<FolderResponse> {
+    const { folder, role } = await authorizeFolder(this.prisma, id, userId, 'view');
+    return { ...toFolderResponse(folder), permission: role };
+  }
+
   async rename(id: string, userId: string, value: string): Promise<FolderResponse> {
     const name = value.trim();
     if (!name || name.length > 255 || /[\\/\u0000-\u001f\u007f]/u.test(name)) throw new BadRequestException('El nombre de la carpeta no es válido.');

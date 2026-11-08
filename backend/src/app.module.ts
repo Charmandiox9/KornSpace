@@ -10,6 +10,7 @@ import { AuthModule } from './auth/auth.module';
 import { RedisModule } from './redis/redis.module';
 import { PreferencesModule } from './preferences/preferences.module';
 import { FoldersModule } from './folders/folders.module';
+import { graphqlExposure } from './graphql.config';
 
 interface GraphQLContextInput {
   req: Request;
@@ -28,7 +29,7 @@ interface GraphQLContextInput {
       driver: ApolloDriver,
       autoSchemaFile: true,
       sortSchema: true,
-      graphiql: process.env.NODE_ENV !== 'production',
+      ...graphqlExposure(),
       context: ({ req, res }: GraphQLContextInput) => ({ req, res }),
     }),
   ],

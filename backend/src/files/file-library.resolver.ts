@@ -1,9 +1,10 @@
-import { UseGuards } from '@nestjs/common';
-import { Args, Context, Field, Float, InputType, ObjectType, Query, Resolver } from '@nestjs/graphql';
+import { ParseUUIDPipe, UseGuards } from '@nestjs/common';
+import { Args, Context, Field, Float, ID, InputType, ObjectType, Query, Resolver } from '@nestjs/graphql';
 import { IsBoolean, IsDateString, IsIn, IsOptional, IsString, IsUUID, Matches, MaxLength } from 'class-validator';
 import { SessionJwtGuard } from '../auth/session-jwt.guard';
 import type { AuthenticatedRequest } from '../auth/auth-request.types';
 import { FileLibraryService, type LibraryFilters } from './file-library.service';
+import { FileMetadataType } from './file-metadata.graphql';
 
 @InputType()
 class LibraryFiltersInput implements LibraryFilters {
@@ -51,5 +52,9 @@ export class FileLibraryResolver {
   @Query(() => [LibraryFile])
   fileLibrary(@Context('req') request: AuthenticatedRequest, @Args('filters', { nullable: true }) filters?: LibraryFiltersInput) {
     return this.library.browse(request.authContext!.userId, filters);
+  }
+  @Query(() => FileMetadataType, { description: 'Metadatos de un archivo accesible; un id ajeno responde igual que uno inexistente.' })
+  fileMetadata(@Context('req') request: AuthenticatedRequest, @Args('id', { type: () => ID }, new ParseUUIDPipe()) id: string) {
+    return this.library.fileMetadata(id, request.authContext!.userId);
   }
 }

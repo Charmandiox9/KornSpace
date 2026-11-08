@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException, HttpException, Injectable, NotF
 import { folderAccess, folderPermissionRows, accessibleFolderIds, inheritedFolderRole, strongestRole, type ResourcePermission } from '../folders/folder-policy';
 import type { FileRole } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { authorizeFile } from '../authorization/resource-policy';
 import { fileAccess, nameConflict, validateFileName } from './file-policy';
 import type { ShareRecipient } from './file.types';
 import { looksLikeEmail, SharingService } from '../sharing/sharing.service';
@@ -63,6 +64,16 @@ export class FileLibraryService {
       if (error instanceof HttpException) throw error;
       throw new ServiceUnavailableException('No fue posible renombrar el archivo.');
     }
+  }
+
+  /** Metadatos de un archivo accesible; no expone la clave de S3 ni papelera de otros. */
+  async fileMetadata(id: string, userId: string) {
+    const { file, role } = await authorizeFile(this.prisma, id, userId, 'view');
+    if (file.deletedAt || file.deletionPending) throw new NotFoundException('No se encontró el archivo solicitado.');
+    return {
+      id: file.id, name: file.name, contentType: file.contentType, sizeBytes: Number(file.sizeBytes), status: file.status, checksum: file.checksum,
+      createdAt: file.createdAt.toISOString(), updatedAt: file.updatedAt.toISOString(), ownerId: file.ownerId, folderId: file.folderId, permission: role,
+    };
   }
 
   async recordAccess(id: string, userId: string): Promise<void> {
