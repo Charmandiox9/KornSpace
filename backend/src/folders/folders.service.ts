@@ -1,5 +1,6 @@
 import { BadRequestException, HttpException, ConflictException, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import type { Folder, StoredFile, FileRole } from '@prisma/client';
+import { authorizeFolder } from '../authorization/resource-policy';
 import { folderAccess, folderPermissionRows, inheritedFolderRole, strongestRole, type ResourcePermission } from './folder-policy';
 import { PrismaService } from '../prisma/prisma.service';
 import type { StoredFileResponse } from '../files/file.types';
@@ -66,7 +67,8 @@ export class FoldersService {
   async remove(id: string, userId: string): Promise<void> {
     try {
       await this.prisma.$transaction(async (tx) => {
-        await this.accessible(tx, id, userId);
+        // La política de borrado vive en REQUIRED_ROLE.delete (ver desviación documentada allí).
+        await authorizeFolder(tx, id, userId, 'delete');
         const child = await tx.folder.findFirst({ where: { parentId: id } });
         const file = await tx.storedFile.findFirst({ where: { folderId: id } });
         if (child || file) throw new ConflictException('La carpeta contiene elementos, incluidos archivos en papelera.');

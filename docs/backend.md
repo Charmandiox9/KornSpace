@@ -42,6 +42,10 @@ Archivos (`/api/files/:id/...`) y carpetas (`/api/folders/:id/...`) comparten el
 - `GET /invitations` lista las invitaciones pendientes; `DELETE /invitations/:invitationId` cancela una.
 - Al iniciar sesión con un correo verificado, sus invitaciones vigentes se convierten en permisos (ver [PostgreSQL y Prisma](database-prisma.md)).
 
+### Autorización
+
+Las reglas por rol están en un solo lugar, `backend/src/authorization/resource-policy.ts` (`REQUIRED_ROLE`): ver y descargar = lector; crear, subir, renombrar y eliminar = editor; administrar permisos = propietario. Un usuario que no ve el recurso recibe 404; uno que lo ve pero no alcanza el rol, 403. REST, GraphQL y las operaciones sobre S3 llaman a estas funciones antes de tocar datos u objetos. La matriz aprobada en `docs/proyecto.md` reserva el borrado al propietario; el código actual lo permite a editores y la brecha queda registrada en `APPROVED_MATRIX_DEVIATIONS` y en una prueba `todo` hasta que producto decida.
+
 Todas las rutas de archivos requieren JWT y sesión activa; el propietario siempre se toma de la identidad autenticada, nunca del cuerpo o la URL. Las respuestas tipadas de carga reflejan el estado: hasta 10 MiB queda `AVAILABLE` con checksum calculado; sobre 10 MiB queda `PROCESSING` sin checksum hasta que el worker lo procese. La ruta de salud y el inicio OAuth son públicos.
 
 El tamaño máximo predeterminado de archivo es 100 MiB (`FILE_MAX_SIZE_BYTES` puede ajustarlo; al cambiarlo también debe ajustarse el límite de Nginx). Al excederlo se devuelve HTTP 413. La solicitud inválida o vacía devuelve HTTP 400; una sesión ausente o inválida devuelve HTTP 401. Si S3, PostgreSQL o SQS no están disponibles, la API devuelve HTTP 503 y trata de eliminar el objeto/registro ya creado para evitar residuos. Nginx está configurado para aceptar hasta 100 MiB.

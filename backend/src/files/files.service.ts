@@ -14,7 +14,8 @@ import { S3Client, GetObjectCommand, PutObjectCommand, DeleteObjectCommand } fro
 import { SQSClient, SendMessageCommand } from '@aws-sdk/client-sqs';
 import { PrismaService } from '../prisma/prisma.service';
 import { folderAccess } from '../folders/folder-policy';
-import { fileAccess, nameConflict, validateFileName } from './file-policy';
+import { authorizeFile } from '../authorization/resource-policy';
+import { nameConflict, validateFileName } from './file-policy';
 import { FILE_STORAGE_CLIENTS, type FileStorageClients, type ProcessFileMessage, type StoredFileResponse, type UploadFileResult, type UploadLifecycle } from './file.types';
 
 const defaultAsyncThresholdBytes = 10 * 1024 * 1024;
@@ -87,7 +88,8 @@ export class FilesService {
   }
 
   async moveToTrash(id: string, ownerId: string): Promise<void> {
-    const { file } = await fileAccess(this.prisma, id, ownerId, true);
+    // La política de borrado vive en REQUIRED_ROLE.delete (ver desviación documentada allí).
+    const { file } = await authorizeFile(this.prisma, id, ownerId, 'delete');
     const result = await this.prisma.storedFile.updateMany({ where: { id, ownerId: file.ownerId, deletedAt: null, deletionPending: false }, data: { deletedAt: new Date() } });
     if (!result.count) throw new NotFoundException('No se encontró el archivo.');
   }
@@ -276,7 +278,7 @@ export class FilesService {
   }
 
   async getDownload(id: string, ownerId: string): Promise<{ file: StoredFileResponse; body: Readable }> {
-    const { file } = await fileAccess(this.prisma, id, ownerId);
+    const { file } = await authorizeFile(this.prisma, id, ownerId, 'download');
     if (file.deletedAt || file.deletionPending) {
       throw new NotFoundException('No se encontró el archivo solicitado.');
     }
@@ -301,10 +303,8 @@ export class FilesService {
   }
 
   async getStatus(id: string, ownerId: string): Promise<StoredFileResponse> {
-    const file = await this.prisma.storedFile.findFirst({ where: { id, ownerId } });
-    if (!file) {
-      throw new NotFoundException('No se encontró el archivo solicitado.');
-    }
+    // El estado es un metadato: lo ven propietario, editores y lectores.
+    const { file } = await authorizeFile(this.prisma, id, ownerId, 'view');
     return this.toResponse(file);
   }
 
