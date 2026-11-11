@@ -12,11 +12,13 @@ Desde la raíz:
 | --- | --- |
 | `pnpm dev:backend` | Carga las variables del `.env` raíz e inicia NestJS con recarga automática. |
 | `pnpm --filter kornspace-backend build` | Genera Prisma Client y compila NestJS. |
-| `pnpm --filter kornspace-backend test:unit` | Ejecuta pruebas unitarias del servicio Prisma y validación de archivos. |
+| `pnpm --filter kornspace-backend test:unit` | Ejecuta pruebas unitarias y de contrato (incluida la validación del documento OpenAPI). |
 | `pnpm --filter kornspace-backend test:e2e` | Ejecuta pruebas HTTP E2E para salud, autenticación y archivos. |
 | `pnpm --filter kornspace-backend start:prod` | Ejecuta el backend compilado. |
 
 ## Interfaces
+
+El contrato completo de archivos, carpetas y compartición (roles, códigos de respuesta y pruebas) está en [Contrato REST](rest-api.md). Resumen:
 
 - `GET /api/health`: comprueba la API y PostgreSQL.
 - `GET /api/auth/google`: inicia el acceso con Google.
