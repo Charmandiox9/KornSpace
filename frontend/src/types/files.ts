@@ -143,6 +143,19 @@ export interface ResourcePermission {
   sourceName: string;
 }
 
+export interface PendingInvitation {
+  id: string;
+  email: string;
+  role: 'READER' | 'EDITOR';
+  createdAt: string;
+  expiresAt: string;
+}
+
+export interface ShareGrantResult {
+  status: 'GRANTED' | 'INVITED';
+  role: 'READER' | 'EDITOR';
+}
+
 export type ItemColor = 'DEFAULT' | 'VIOLET' | 'BLUE' | 'GREEN' | 'YELLOW' | 'ORANGE' | 'RED' | 'PINK' | 'GRAY';
 export interface ItemOrganizationPatch { starred?: boolean; shortcut?: boolean; color?: ItemColor; }
 export interface ItemPreference {
