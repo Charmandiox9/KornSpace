@@ -60,6 +60,18 @@ El tamaño máximo predeterminado de archivo es 100 MiB (`FILE_MAX_SIZE_BYTES` p
 
 Los objetos se guardan en S3 y los metadatos en PostgreSQL. Los archivos mayores a 10 MiB se publican en `kornspace-file-processing` (SQS). El worker lee el objeto desde S3, calcula SHA-256 y cambia su estado a `AVAILABLE`. La interfaz consulta periódicamente el estado.
 
+### Resiliencia del procesamiento
+
+El worker trata cada mensaje de forma idempotente: si el archivo ya no está en `PROCESSING` (procesado, fallido o eliminado), borra el mensaje sin releer S3 ni notificar de nuevo.
+
+Cuando el procesamiento falla:
+
+- **Fallo transitorio** (S3 o PostgreSQL caídos): reprograma el mensaje con espera exponencial (30 s, 60 s, 120 s… hasta 10 min) usando `ApproximateReceiveCount`; el archivo sigue en `PROCESSING`.
+- **Intentos agotados** (`FILE_PROCESSING_MAX_ATTEMPTS`, 5 por defecto; entre 1 y 20) **u objeto inexistente** (fallo permanente, sin reintentos): copia el mensaje a la cola de errores (`SQS_DLQ_URL`, con el atributo `FailureReason`), marca el archivo `FAILED`, avisa al propietario por WebSocket y borra el mensaje original. La copia se hace primero: si algún paso posterior falla, el mensaje se reentrega y el diagnóstico no se pierde.
+- **Mensaje ilegible** (no es JSON o le faltan campos): va a la cola de errores como `invalid-message` y se elimina; reintentarlo nunca lo arreglaría.
+
+Como red de seguridad, la cola principal tiene una política de redrive (`maxReceiveCount` 6, uno más que el límite del worker) por si el proceso cae en bucle antes de registrar el fallo. Para reprocesar un mensaje de la cola de errores, reenvíalo a `kornspace-file-processing` y devuelve el archivo a `PROCESSING` en PostgreSQL. Sin `SQS_DLQ_URL` el worker registra y descarta el mensaje fallido.
+
 En desarrollo, el interceptor registra método/ruta u operación GraphQL, resultado y duración. No registra cuerpos, cookies, tokens ni contenido de archivos. En producción queda desactivado.
 
 El bootstrap aplica `ValidationPipe` global: transforma DTOs, rechaza propiedades no declaradas y evita incluir valores de entrada en errores de validación. CORS acepta los orígenes de `FRONTEND_ORIGIN` (separados por comas si hay varios) y los orígenes locales de Next.js en desarrollo. Al iniciar imprime entorno, puerto, API REST, Swagger y GraphQL.
