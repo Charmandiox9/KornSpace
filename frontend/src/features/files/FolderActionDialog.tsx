@@ -3,6 +3,7 @@ import { ShareAccessList } from './ShareAccessList';
 import { sileo } from 'sileo';
 import { authenticatedFetch } from '@/lib/api-client';
 import type { FolderActionDialogProps } from '@/types';
+import { isShareGrantResult } from './share-invitations';
 
 export function FolderActionDialog({ folder, action, copy, onClose, onSaved }: FolderActionDialogProps) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -26,7 +27,8 @@ export function FolderActionDialog({ folder, action, copy, onClose, onSaved }: F
         ...(action === 'delete' ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(action === 'share' ? { identifier: value.trim(), role } : { name: value.trim() }) }),
       });
       if (!response.ok) throw new Error(response.status === 409 ? action === 'delete' ? copy.folderNotEmpty : copy.folderNameConflict : response.status === 400 ? copy.folderNameInvalid : response.status === 404 ? copy.folderParentMissing : copy.folderActionFailed);
-      sileo.success({ title: copy.folderActionSuccess });
+      const granted: unknown = action === 'share' ? await response.json().catch(() => null) : null;
+      sileo.success({ title: isShareGrantResult(granted) && granted.status === 'INVITED' ? copy.shareInvited : copy.folderActionSuccess });
       await onSaved();
       if (action === 'share') { setValue(''); setVersion((previous) => previous + 1); } else onClose();
     } catch (failure: unknown) { setError(failure instanceof Error ? failure.message : copy.folderActionFailed); }
