@@ -1,11 +1,12 @@
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import { S3Client, GetObjectCommand } from '@aws-sdk/client-s3';
-import { DeleteMessageCommand, ReceiveMessageCommand, SQSClient } from '@aws-sdk/client-sqs';
+import { ChangeMessageVisibilityCommand, DeleteMessageCommand, ReceiveMessageCommand, SendMessageCommand, SQSClient, type Message } from '@aws-sdk/client-sqs';
 import { PrismaService } from '../prisma/prisma.service';
 import type { ProcessFileMessage } from './file.types';
 import { FileEventsGateway } from './file-events.gateway';
 import { FilesService } from './files.service';
+import { decideFailure, processingAttempts, receiveCount } from './file-processing.policy';
 
 @Injectable()
 export class FileProcessingWorker implements OnModuleInit, OnModuleDestroy {
@@ -13,6 +14,7 @@ export class FileProcessingWorker implements OnModuleInit, OnModuleDestroy {
   private readonly s3: S3Client;
   private readonly sqs: SQSClient;
   private readonly queueUrl = process.env.SQS_QUEUE_URL ?? 'http://localhost:4566/000000000000/kornspace-file-processing';
+  private readonly deadLetterUrl = process.env.SQS_DLQ_URL;
   private readonly bucket = process.env.S3_BUCKET ?? 'kornspace-files';
   private running = true;
   private trashSweep?: ReturnType<typeof setInterval>;
@@ -61,9 +63,10 @@ export class FileProcessingWorker implements OnModuleInit, OnModuleDestroy {
           WaitTimeSeconds: 10,
           VisibilityTimeout: 300,
           MessageAttributeNames: ['All'],
+          MessageSystemAttributeNames: ['ApproximateReceiveCount'],
         }));
         for (const message of response.Messages ?? []) {
-          await this.processMessage(message.Body, message.ReceiptHandle);
+          await this.processMessage(message);
         }
       } catch (error: unknown) {
         if (this.running) {
@@ -74,21 +77,26 @@ export class FileProcessingWorker implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  private async processMessage(body: string | undefined, receiptHandle: string | undefined): Promise<void> {
+  /** Handles one SQS message; resolves once it was deleted, retried with backoff or dead-lettered. */
+  async processMessage(sqsMessage: Message): Promise<void> {
+    const { Body: body, ReceiptHandle: receiptHandle } = sqsMessage;
     if (!body || !receiptHandle) {
       return;
     }
+    const attempt = receiveCount(sqsMessage.Attributes?.ApproximateReceiveCount);
+    let message: ProcessFileMessage | undefined;
     try {
-      const parsedMessage: unknown = JSON.parse(body);
+      const parsedMessage = this.parseBody(body);
       if (!this.isProcessFileMessage(parsedMessage)) {
-        await this.sqs.send(new DeleteMessageCommand({ QueueUrl: this.queueUrl, ReceiptHandle: receiptHandle }));
-        this.logger.error('Removed an invalid file processing message from the queue.');
+        await this.copyToDeadLetter(body, 'invalid-message');
+        await this.deleteMessage(receiptHandle);
         return;
       }
-      const message: ProcessFileMessage = parsedMessage;
+      message = parsedMessage;
       const file = await this.prisma.storedFile.findFirst({ where: { id: message.fileId, deletedAt: null } });
       if (!file || file.status !== 'PROCESSING') {
-        await this.sqs.send(new DeleteMessageCommand({ QueueUrl: this.queueUrl, ReceiptHandle: receiptHandle }));
+        // Already processed, failed or deleted: redelivery is idempotent and must not touch the file again.
+        await this.deleteMessage(receiptHandle);
         return;
       }
       const object = await this.s3.send(new GetObjectCommand({ Bucket: this.bucket, Key: message.s3Key }));
@@ -104,10 +112,63 @@ export class FileProcessingWorker implements OnModuleInit, OnModuleDestroy {
         data: { checksum: hash.digest('hex'), status: 'AVAILABLE' },
       });
       if (updated.count > 0 && file.ownerId) this.fileEvents.publishFileStatus(file.ownerId, file.id, 'AVAILABLE');
-      await this.sqs.send(new DeleteMessageCommand({ QueueUrl: this.queueUrl, ReceiptHandle: receiptHandle }));
+      await this.deleteMessage(receiptHandle);
       this.logger.log(`File processing completed: ${message.fileId}`);
     } catch (error: unknown) {
-      this.logger.error(`File processing failed: ${this.errorMessage(error)}`);
+      await this.handleFailure(error, attempt, body, receiptHandle, message);
+    }
+  }
+
+  private async handleFailure(error: unknown, attempt: number, body: string, receiptHandle: string, message: ProcessFileMessage | undefined): Promise<void> {
+    const decision = decideFailure(error, attempt, processingAttempts());
+    if (decision.action === 'retry') {
+      this.logger.warn(`File processing failed (attempt ${attempt}); retrying in ${decision.delaySeconds}s: ${this.errorMessage(error)}`);
+      await this.sqs.send(new ChangeMessageVisibilityCommand({ QueueUrl: this.queueUrl, ReceiptHandle: receiptHandle, VisibilityTimeout: decision.delaySeconds })).catch(() => this.logger.warn('Retry delay could not be set; SQS will redeliver after the default timeout.'));
+      return;
+    }
+    this.logger.error(`File processing gave up (${decision.reason}) after ${attempt} attempt(s): ${this.errorMessage(error)}`);
+    try {
+      // Copy first: if any later step fails the message is redelivered and the diagnosis copy is never lost.
+      await this.copyToDeadLetter(body, decision.reason);
+      if (message) await this.markFailed(message.fileId);
+      await this.deleteMessage(receiptHandle);
+    } catch (cleanupError: unknown) {
+      // Neither the status nor the dead-letter copy is lost: the message stays in the queue and SQS redrive moves it after the next receives.
+      this.logger.error(`Could not finalize the failed message; it will be redelivered: ${this.errorMessage(cleanupError)}`);
+    }
+  }
+
+  /** Marks a still-processing file as FAILED so the user does not wait forever, and notifies the owner. */
+  private async markFailed(fileId: string): Promise<void> {
+    const file = await this.prisma.storedFile.findFirst({ where: { id: fileId, status: 'PROCESSING', deletedAt: null } });
+    if (!file) return;
+    const updated = await this.prisma.storedFile.updateMany({ where: { id: fileId, status: 'PROCESSING', deletedAt: null }, data: { status: 'FAILED' } });
+    if (updated.count > 0 && file.ownerId) this.fileEvents.publishFileStatus(file.ownerId, file.id, 'FAILED');
+  }
+
+  /** Keeps a copy of messages that cannot be processed so they can be diagnosed or replayed. */
+  private async copyToDeadLetter(body: string, reason: string): Promise<void> {
+    if (!this.deadLetterUrl) {
+      this.logger.warn('SQS_DLQ_URL is not configured; the failed message is discarded after being logged.');
+      return;
+    }
+    await this.sqs.send(new SendMessageCommand({
+      QueueUrl: this.deadLetterUrl,
+      MessageBody: body,
+      MessageAttributes: { FailureReason: { DataType: 'String', StringValue: reason } },
+    }));
+  }
+
+  private async deleteMessage(receiptHandle: string): Promise<void> {
+    await this.sqs.send(new DeleteMessageCommand({ QueueUrl: this.queueUrl, ReceiptHandle: receiptHandle }));
+  }
+
+  /** A body that is not JSON can never succeed, so it is treated like any other invalid message. */
+  private parseBody(body: string): unknown {
+    try {
+      return JSON.parse(body);
+    } catch {
+      return undefined;
     }
   }
 
