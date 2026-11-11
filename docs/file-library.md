@@ -2,6 +2,19 @@
 
 La página `/home` muestra los archivos abiertos recientemente por la sesión actual y permite consultar todos los archivos accesibles. Los filtros de nombre, tipo, propietario, modificación y ubicación se combinan. Los recientes se guardan por usuario en PostgreSQL; cargar miniaturas no cuenta como apertura. Las descargas y el visor registran accesos. El historial muestra hasta 200 accesos recientes y excluye archivos eliminados o cuyo permiso se revocó.
 
+## Navegar carpetas y crear directorios
+
+La biblioteca (`/files`) navega la jerarquía con migas de pan: una `nav` etiquetada con una lista ordenada de botones para volver a cualquier carpeta antecesora, y la carpeta actual marcada con `aria-current="page"`. El contenido sale de `GET /api/folders?parentId=` (carpetas, archivos y migas de pan en una sola respuesta) y respeta los permisos heredados, de modo que una carpeta compartida aparece en la raíz de quien la recibe.
+
+«Nueva carpeta» abre un diálogo modal que devuelve el foco a quien lo abrió. El nombre se recorta, debe tener entre 1 y 255 caracteres y no puede incluir `\` ni `/`; el servidor aplica además la regla de caracteres de control y responde 409 si ya existe una carpeta con ese nombre en la misma ubicación (`POST /api/folders`).
+
+## Carga múltiple y arrastrar y soltar
+
+- El selector de archivos admite varios a la vez y «Subir carpeta» recrea el árbol de directorios elegido (`webkitRelativePath`).
+- Se puede soltar archivos sobre cualquier parte de la ventana, o sobre una tarjeta de carpeta concreta (`data-upload-folder-id`) para elegir el destino. Si la carpeta destino es de sólo lectura el arrastre muestra `dropEffect: none` y no se sube nada.
+- Cada archivo se valida por separado (máximo 100 MiB, no vacío, nombre válido) y se encola. La cola sube hasta 3 a la vez, con progreso real, cancelación y reintento por archivo en su aviso (`UploadNotifications`); una colisión de nombre pide confirmar el reemplazo.
+- Las pruebas de `frontend/tests/upload-queue.test.mjs` cubren validación, destino por archivo, concurrencia, cancelación y reintentos.
+
 ## Permisos
 
 - Propietario: puede leer, renombrar, enviar a la papelera, compartir y administrar su papelera.
@@ -9,9 +22,11 @@ La página `/home` muestra los archivos abiertos recientemente por la sesión ac
 - Lector: puede abrir y descargar. Renombrar y enviar a la papelera responden con `403`.
 - Sin acceso: `404`, igual que un identificador inexistente.
 
-Compartir un archivo no concede acceso a sus carpetas ni a otros archivos. Sólo el propietario concede o revoca permisos, y el destinatario debe ser un usuario registrado. Revocar un permiso afecta inmediatamente a las siguientes peticiones y consultas.
+Compartir un archivo no concede acceso a sus carpetas ni a otros archivos. Sólo el propietario concede o revoca permisos. Revocar un permiso afecta inmediatamente a las siguientes peticiones y consultas.
 
-Se puede indicar un correo o nombre de usuario exacto (`usuario` o `@usuario`, sin distinguir mayúsculas). Antes de guardar, el diálogo muestra el usuario y su correo asociado. La búsqueda requiere ser propietario del archivo y no devuelve coincidencias parciales ni listados de cuentas. Se excluye al propio propietario; los correos ambiguos no conceden permisos. La confirmación incluye el ID de la cuenta mostrada y el servidor vuelve a comprobarlo. Compartir concede acceso dentro de KornSpace; no envía invitaciones por correo.
+Se puede indicar un correo o nombre de usuario exacto (`usuario` o `@usuario`, sin distinguir mayúsculas). Antes de guardar, el diálogo muestra el usuario y su correo asociado. La búsqueda requiere ser propietario del archivo y no devuelve coincidencias parciales ni listados de cuentas. Se excluye al propio propietario; los correos ambiguos no conceden permisos. La confirmación incluye el ID de la cuenta mostrada y el servidor vuelve a comprobarlo. Compartir concede acceso dentro de KornSpace y no envía correos.
+
+Si el texto escrito es un correo válido sin cuenta, el diálogo lo indica y el botón pasa a «Invitar»: se guarda una invitación pendiente de 30 días y el acceso se activa cuando esa persona inicie sesión con ese correo verificado. Un nombre de usuario sin cuenta no se puede invitar. Los diálogos de archivos y carpetas listan las invitaciones pendientes con los días que les quedan y permiten cancelarlas (`GET`/`DELETE …/invitations`, ver [Contrato REST](rest-api.md)).
 
 ## Nombres y reemplazo
 
