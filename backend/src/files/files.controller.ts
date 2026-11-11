@@ -76,6 +76,11 @@ const previewContentTypes = new Set([
 @Controller('files')
 @UseGuards(SessionJwtGuard)
 @ApiTags('Files')
+@ApiUnauthorizedResponse({ description: 'Sesión ausente o inválida.' })
+@ApiBadRequestResponse({ description: 'Identificadores, parámetros o cuerpo no válidos.' })
+@ApiNotFoundResponse({ description: 'Recurso inexistente o no accesible para la cuenta.' })
+@ApiForbiddenResponse({ description: 'El rol efectivo no permite modificar el recurso.' })
+@ApiServiceUnavailableResponse({ description: 'PostgreSQL, S3, SQS o Redis no están disponibles; la operación puede reintentarse.' })
 export class FilesController {
   constructor(private readonly filesService: FilesService, @Optional() private readonly uploads?: ManagedUploadsService, @Optional() private readonly library?: FileLibraryService) {}
 
