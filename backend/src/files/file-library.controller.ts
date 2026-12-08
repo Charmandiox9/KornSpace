@@ -9,6 +9,7 @@ import { PermissionRoleDto, ResourcePermissionDto } from '../folders/permission.
 import { FilesService } from './files.service';
 import { ResourceActivityDto } from '../common/dto/resource-activity.dto';
 import type { ShareRecipient } from './file.types';
+import { GrantResultDto, InvitationDto } from '../sharing/sharing.dto';
 
 class FileNameDto {
   @ApiProperty({ maxLength: 255 }) @IsString() @MinLength(1) @MaxLength(255) name!: string;
@@ -42,10 +43,6 @@ class RenameResponseDto {
   @ApiProperty({ format: 'date-time' }) updatedAt!: string;
 }
 class NameAvailabilityDto { @ApiProperty() available!: boolean; }
-class PermissionResponseDto {
-  @ApiProperty({ format: 'uuid' }) userId!: string;
-  @ApiProperty({ enum: ['READER', 'EDITOR'] }) role!: string;
-}
 class EmptyTrashResponseDto {
   @ApiProperty() deleted!: number;
   @ApiProperty({ description: 'Borrados pendientes de reintento.' }) pending!: number;
@@ -92,12 +89,18 @@ export class FileLibraryController {
   @Patch(':id/permissions/:userId') @HttpCode(204) @ApiOperation({ summary: 'Actualiza un permiso directo; la herencia se modifica en la carpeta de origen' }) @ApiNoContentResponse()
   updatePermission(@Param('id', new ParseUUIDPipe()) id: string, @Param('userId', new ParseUUIDPipe()) target: string, @Body() body: PermissionRoleDto, @CurrentUser() user: AuthenticatedUserContext) { return this.library.updatePermission(id, user.userId, target, body.role); }
 
-  @Put(':id/permissions') @ApiOperation({ summary: 'Concede lectura o edición por correo o usuario; sólo el propietario' }) @ApiOkResponse({ type: PermissionResponseDto })
+  @Put(':id/permissions') @ApiOperation({ summary: 'Concede lectura o edición por correo o usuario; sólo el propietario' }) @ApiOkResponse({ type: GrantResultDto, description: 'GRANTED si la cuenta existe; INVITED si el correo aún no tiene cuenta y queda una invitación pendiente de 30 días.' })
   @ApiConflictResponse({ description: 'El destinatario ya no coincide con recipientId. Resolver de nuevo antes de confirmar.' })
   grant(@Param('id', new ParseUUIDPipe()) id: string, @Body() body: GrantFileDto, @CurrentUser() user: AuthenticatedUserContext) {
     if (Boolean(body.identifier) === Boolean(body.email)) throw new BadRequestException('Indica correo o usuario en identifier, o email, de forma exclusiva.');
     return this.library.grant(id, user.userId, body.identifier ?? body.email!, body.role, body.recipientId);
   }
+
+  @Get(':id/invitations') @ApiOperation({ summary: 'Lista las invitaciones pendientes por correo; sólo el propietario' }) @ApiOkResponse({ type: InvitationDto, isArray: true })
+  listInvitations(@Param('id', new ParseUUIDPipe()) id: string, @CurrentUser() user: AuthenticatedUserContext) { return this.library.listInvitations(id, user.userId); }
+
+  @Delete(':id/invitations/:invitationId') @HttpCode(204) @ApiOperation({ summary: 'Cancela una invitación pendiente; sólo el propietario' }) @ApiNoContentResponse()
+  revokeInvitation(@Param('id', new ParseUUIDPipe()) id: string, @Param('invitationId', new ParseUUIDPipe()) invitationId: string, @CurrentUser() user: AuthenticatedUserContext) { return this.library.revokeInvitation(id, user.userId, invitationId); }
 
   @Delete(':id/permissions/:userId') @HttpCode(204) @ApiOperation({ summary: 'Revoca un permiso; sólo el propietario' }) @ApiNoContentResponse()
   revoke(@Param('id', new ParseUUIDPipe()) id: string, @Param('userId', new ParseUUIDPipe()) target: string, @CurrentUser() user: AuthenticatedUserContext) { return this.library.revoke(id, user.userId, target); }

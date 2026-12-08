@@ -8,6 +8,7 @@ Plataforma de almacenamiento en desarrollo. React, NestJS, PostgreSQL/Prisma, Re
 - [OAuth de Google y sesiones](docs/auth-google.md)
 - [Frontend React](docs/frontend.md)
 - [Backend NestJS y API](docs/backend.md)
+- [Contrato REST](docs/rest-api.md)
 - [PostgreSQL y Prisma](docs/database-prisma.md)
 - [Docker, LocalStack, Terraform y Nginx](docs/docker-infra.md)
 

@@ -12,3 +12,8 @@ output "file_processing_queue_url" {
   description = "Cola SQS para procesar archivos grandes en segundo plano."
   value       = aws_sqs_queue.file_processing.url
 }
+
+output "file_processing_dlq_url" {
+  description = "Cola SQS de errores para mensajes de procesamiento que agotaron los reintentos."
+  value       = aws_sqs_queue.file_processing_dlq.url
+}

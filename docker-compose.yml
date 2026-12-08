@@ -39,6 +39,8 @@ services:
       S3_BUCKET: kornspace-files
       SQS_ENDPOINT: http://localstack:4566
       SQS_QUEUE_URL: http://localstack:4566/000000000000/kornspace-file-processing
+      SQS_DLQ_URL: http://localstack:4566/000000000000/kornspace-file-processing-dlq
+      FILE_PROCESSING_MAX_ATTEMPTS: 5
       FILE_ASYNC_THRESHOLD_BYTES: 10485760
       FILE_MAX_SIZE_BYTES: 1073741824
     working_dir: /workspace/backend

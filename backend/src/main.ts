@@ -1,10 +1,11 @@
 import 'reflect-metadata';
 import { Logger, ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
-import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
+import { SwaggerModule } from '@nestjs/swagger';
 import type { CustomOrigin } from '@nestjs/common/interfaces/external/cors-options.interface';
 import { AppModule } from './app.module';
 import { OperationLoggingInterceptor } from './common/interceptors/operation-logging.interceptor';
+import { buildOpenApiConfig, finalizeOpenApiDocument } from './openapi';
 
 async function bootstrap() {
   const environment = process.env.NODE_ENV ?? 'development';
@@ -47,22 +48,9 @@ async function bootstrap() {
     app.useGlobalInterceptors(new OperationLoggingInterceptor());
   }
 
-  const openApiConfig = new DocumentBuilder()
-    .setTitle('KornSpace REST API')
-    .setDescription(
-      'Endpoints REST para operaciones y transferencia de archivos.',
-    )
-    .setVersion('0.1.0')
-    .addApiKey(
-      { type: 'apiKey', in: 'cookie', name: 'kornspace_access' },
-      'kornspace-access',
-    )
-    .addApiKey(
-      { type: 'apiKey', in: 'cookie', name: 'kornspace_session' },
-      'kornspace-session',
-    )
-    .build();
-  const openApiDocument = SwaggerModule.createDocument(app, openApiConfig);
+  const openApiDocument = finalizeOpenApiDocument(
+    SwaggerModule.createDocument(app, buildOpenApiConfig()),
+  );
   SwaggerModule.setup('docs', app, openApiDocument, { useGlobalPrefix: true });
 
   await app.listen(port, '0.0.0.0');

@@ -24,6 +24,7 @@ model User {
   folderPermissions FolderPermission[]
   filePermissions FilePermission[]
   fileVisits FileVisit[]
+  sentInvitations ShareInvitation[]
   resourceActivities ResourceActivity[]
 }
 
@@ -49,9 +50,10 @@ model StoredFile {
   preferences FilePreference[]
   permissions FilePermission[]
   visits FileVisit[]
+  invitations ShareInvitation[]
   activities ResourceActivity[]
   ownerId     String?    @db.Uuid
-  owner       User?      @relation(fields: [ownerId], references: [id], onDelete: SetNull)
+  owner       User?      @relation(fields: [ownerId], references: [id], onDelete: Restrict)
   folderId    String?    @db.Uuid
   folder      Folder?    @relation(fields: [folderId, ownerId], references: [id, ownerId], onDelete: Restrict)
 
@@ -73,6 +75,7 @@ model Folder {
   parent    Folder?      @relation("FolderTree", fields: [parentId, ownerId], references: [id, ownerId], onDelete: Restrict)
   preferences FolderPreference[]
   permissions FolderPermission[]
+  invitations ShareInvitation[]
   children  Folder[]     @relation("FolderTree")
   files     StoredFile[]
   activities ResourceActivity[]
@@ -174,4 +177,28 @@ model FolderPreference {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
   folder Folder @relation(fields: [folderId], references: [id], onDelete: Cascade)
   @@id([userId, folderId])
+}
+
+// Invitación pendiente a una cuenta que aún no existe. Se identifica sólo por
+// correo normalizado en minúsculas y se resuelve al iniciar sesión con ese mismo
+// correo verificado. Cada fila apunta a exactamente un archivo o una carpeta
+// (restricción CHECK en la migración) y caduca a los 30 días.
+model ShareInvitation {
+  id          String      @id @default(uuid()) @db.Uuid
+  email       String
+  role        FileRole
+  fileId      String?     @db.Uuid
+  folderId    String?     @db.Uuid
+  invitedById String      @db.Uuid
+  createdAt   DateTime    @default(now())
+  expiresAt   DateTime
+  file        StoredFile? @relation(fields: [fileId], references: [id], onDelete: Cascade)
+  folder      Folder?     @relation(fields: [folderId], references: [id], onDelete: Cascade)
+  invitedBy   User        @relation(fields: [invitedById], references: [id], onDelete: Cascade)
+
+  @@unique([fileId, email])
+  @@unique([folderId, email])
+  @@index([email, expiresAt])
+  @@index([expiresAt])
+  @@index([invitedById])
 }

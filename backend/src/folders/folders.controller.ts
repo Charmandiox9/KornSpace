@@ -9,6 +9,7 @@ import { SessionJwtGuard } from '../auth/session-jwt.guard';
 import type { StoredFileResponse } from '../files/file.types';
 import type { FolderContentsResponse, FolderResponse } from './folder.types';
 import { PermissionRoleDto, ResourcePermissionDto } from './permission.dto';
+import { GrantResultDto, InvitationDto } from '../sharing/sharing.dto';
 import { FoldersService } from './folders.service';
 import { ResourceActivityDto } from '../common/dto/resource-activity.dto';
 
@@ -80,9 +81,6 @@ class FolderEditorDto extends PermissionRoleDto {
   @ApiProperty({ description: 'Correo o usuario exacto del editor.' })
   @IsString() @MinLength(3) @MaxLength(255) identifier!: string;
 }
-class FolderEditorResponseDto {
-  @ApiProperty({ format: 'uuid' }) userId!: string;
-}
 
 @Controller('folders')
 @UseGuards(SessionJwtGuard)
@@ -95,6 +93,7 @@ export class FoldersController {
   constructor(private readonly foldersService: FoldersService) {}
 
   @Post(':id/move')
+  @ApiNotFoundResponse({ description: 'La carpeta no existe o no es accesible.' })
   @HttpCode(204)
   @ApiNoContentResponse({ description: 'Elemento movido o ya ubicado en el destino.' })
   @ApiOperation({ summary: 'Mueve a otra carpeta conservando identidad, contenido y propietario; el destino actual no genera actividad' })
@@ -106,6 +105,7 @@ export class FoldersController {
   }
 
   @Put(':id/description')
+  @ApiNotFoundResponse({ description: 'La carpeta no existe o no es accesible.' })
   @ApiOperation({ summary: 'Actualiza la descripción de una carpeta accesible como propietario o editor' })
   @ApiOkResponse({ type: FolderResponseDto })
   updateDescription(@Param('id', new ParseUUIDPipe()) id: string, @Body() input: FolderDescriptionDto, @CurrentUser() user: AuthenticatedUserContext) {
@@ -113,6 +113,7 @@ export class FoldersController {
   }
 
   @Get(':id/activity')
+  @ApiNotFoundResponse({ description: 'La carpeta no existe o no es accesible.' })
   @ApiOperation({ summary: 'Consulta la actividad de una carpeta accesible durante el último año' })
   @ApiOkResponse({ type: ResourceActivityDto, isArray: true })
   activity(@Param('id', new ParseUUIDPipe()) id: string, @CurrentUser() user: AuthenticatedUserContext) {
@@ -153,10 +154,27 @@ export class FoldersController {
 
   @Put([':id/editors', ':id/permissions'])
   @ApiOperation({ summary: 'Concede lectura o edición a la carpeta y sus descendientes; sólo propietario' })
-  @ApiOkResponse({ type: FolderEditorResponseDto })
+  @ApiOkResponse({ type: GrantResultDto, description: 'GRANTED si la cuenta existe; INVITED si el correo aún no tiene cuenta y queda una invitación pendiente de 30 días.' })
   @ApiNotFoundResponse({ description: 'Carpeta no propia o destinatario no único.' })
+  @ApiBadRequestResponse({ description: 'Correo inválido, rol no admitido o intento de compartir contigo mismo.' })
   grant(@Param('id', new ParseUUIDPipe()) id: string, @Body() input: FolderEditorDto, @CurrentUser() user: AuthenticatedUserContext) {
     return this.foldersService.grantEditor(id, user.userId, input.identifier, input.role);
+  }
+
+  @Get(':id/invitations')
+  @ApiOperation({ summary: 'Lista las invitaciones pendientes por correo de una carpeta propia' })
+  @ApiOkResponse({ type: InvitationDto, isArray: true })
+  @ApiNotFoundResponse({ description: 'Carpeta inexistente o no propia.' })
+  listInvitations(@Param('id', new ParseUUIDPipe()) id: string, @CurrentUser() user: AuthenticatedUserContext) {
+    return this.foldersService.listInvitations(id, user.userId);
+  }
+
+  @Delete(':id/invitations/:invitationId') @HttpCode(204)
+  @ApiOperation({ summary: 'Cancela una invitación pendiente; sólo propietario' })
+  @ApiNoContentResponse({ description: 'Invitación cancelada.' })
+  @ApiNotFoundResponse({ description: 'Carpeta no propia o invitación inexistente.' })
+  revokeInvitation(@Param('id', new ParseUUIDPipe()) id: string, @Param('invitationId', new ParseUUIDPipe()) invitationId: string, @CurrentUser() user: AuthenticatedUserContext) {
+    return this.foldersService.revokeInvitation(id, user.userId, invitationId);
   }
 
   @Patch(':id/permissions/:userId') @HttpCode(204)

@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { useSession } from '@/features/auth/SessionProvider';
 import { authenticatedFetch } from '@/lib/api-client';
+import type { PendingInvitation, ResourcePermission, ShareAccessListProps } from '@/types';
 import { sileo } from '@/lib/notifications';
-import type { ResourcePermission, ShareAccessListProps } from '@/types';
+import { daysUntilExpiry, isPendingInvitation } from './share-invitations';
 
 function isPermission(value: unknown): value is ResourcePermission {
   if (typeof value !== 'object' || value === null) return false;
@@ -21,6 +22,7 @@ function isPermission(value: unknown): value is ResourcePermission {
 export function ShareAccessList({ resourceId, kind, copy, refreshKey = 0, onChanged, showHeading = true, avatarOnly = false }: ShareAccessListProps) {
   const { user } = useSession();
   const [rows, setRows] = useState<ResourcePermission[]>([]);
+  const [invitations, setInvitations] = useState<PendingInvitation[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -28,7 +30,8 @@ export function ShareAccessList({ resourceId, kind, copy, refreshKey = 0, onChan
   const list = useRef<HTMLElement>(null);
   const pendingToast = useRef('');
   const [version, setVersion] = useState(0);
-  const path = `/api/${kind}/${encodeURIComponent(resourceId)}/permissions`;
+  const base = `/api/${kind}/${encodeURIComponent(resourceId)}`;
+  const path = `${base}/permissions`;
 
   useEffect(() => () => {
     if (pendingToast.current) sileo.success({ title: pendingToast.current });
@@ -40,18 +43,20 @@ export function ShareAccessList({ resourceId, kind, copy, refreshKey = 0, onChan
     setError('');
     void (async () => {
       try {
-        const response = await authenticatedFetch(path, { signal: controller.signal });
+        const [response, invitationResponse] = await Promise.all([
+          authenticatedFetch(path, { signal: controller.signal }),
+          authenticatedFetch(`${base}/invitations`, { signal: controller.signal }),
+        ]);
         const payload: unknown = await response.json();
+        const invitationPayload: unknown = await invitationResponse.json();
         if (!response.ok || !Array.isArray(payload) || !payload.every(isPermission)) throw new Error();
-        if (!controller.signal.aborted) setRows(payload);
-      } catch {
-        if (!controller.signal.aborted) setError(copy.fileActionFailed);
-      } finally {
-        if (!controller.signal.aborted) setLoading(false);
-      }
+        if (!invitationResponse.ok || !Array.isArray(invitationPayload) || !invitationPayload.every(isPendingInvitation)) throw new Error();
+        if (!controller.signal.aborted) { setRows(payload); setInvitations(invitationPayload); }
+      } catch { if (!controller.signal.aborted) setError(copy.fileActionFailed); }
+      finally { if (!controller.signal.aborted) setLoading(false); }
     })();
     return () => controller.abort();
-  }, [path, refreshKey, version, copy.fileActionFailed]);
+  }, [base, path, refreshKey, version, copy.fileActionFailed]);
 
   async function update(row: ResourcePermission, role: string | null) {
     if (busy || row.inherited) return;
@@ -77,6 +82,16 @@ export function ShareAccessList({ resourceId, kind, copy, refreshKey = 0, onChan
     } finally {
       setBusy(false);
     }
+  }
+  async function cancelInvitation(invitation: PendingInvitation) {
+    if (busy) return;
+    setBusy(true); setError('');
+    try {
+      const response = await authenticatedFetch(`${base}/invitations/${encodeURIComponent(invitation.id)}`, { method: 'DELETE' });
+      if (!response.ok) throw new Error();
+      await onChanged(); setVersion((value) => value + 1);
+    } catch { setError(copy.fileActionFailed); }
+    finally { setBusy(false); }
   }
 
   const profile = (id: string, name: string, username: string | null, email: string, pictureUrl: string | null, owner = false) => (
@@ -115,6 +130,15 @@ export function ShareAccessList({ resourceId, kind, copy, refreshKey = 0, onChan
       </div>)}
     </>}
     {!avatarOnly && <p role="status" className="rounded-lg bg-accent-soft px-3 py-2 text-xs font-medium text-accent empty:sr-only">{confirmation}</p>}
+    {!avatarOnly && invitations.length > 0 && <section aria-label={copy.pendingInvitations} className="grid gap-2 border-t border-line pt-3">
+      <h4 className="text-xs font-semibold">{copy.pendingInvitations}</h4>
+      <ul className="m-0 grid list-none gap-2 p-0">
+        {invitations.map((invitation) => <li key={invitation.id} className="flex items-center gap-3 text-xs">
+          <div className="min-w-0 flex-1"><p className="break-all font-medium">{invitation.email}</p><p className="mt-1 text-muted">{invitation.role === 'EDITOR' ? copy.shareEditor : copy.shareReader} · {copy.invitationExpiresIn} {daysUntilExpiry(invitation.expiresAt)} d</p></div>
+          <button type="button" disabled={busy || loading} className="min-h-9 shrink-0 rounded-lg px-2 text-status hover:bg-raised" onClick={() => void cancelInvitation(invitation)}>{copy.cancelInvitation}</button>
+        </li>)}
+      </ul>
+    </section>}
     {error && <p role="alert" className="text-xs text-status">{error} <button type="button" className="underline" onClick={() => setVersion((value) => value + 1)}>{copy.shareRetry}</button></p>}
   </section>;
 }

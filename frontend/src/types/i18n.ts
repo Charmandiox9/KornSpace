@@ -69,6 +69,12 @@ export interface TranslationCatalog {
   organizationError: string;
 
   sharedPeople: string;
+  pendingInvitations: string;
+  invitationExpiresIn: string;
+  cancelInvitation: string;
+  shareInviteHint: string;
+  shareInvited: string;
+  addInvitation: string;
   noSharedPeople: string;
   accessRole: string;
   inheritedAccess: string;

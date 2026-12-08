@@ -1,10 +1,13 @@
 import { moveResource } from '../common/move-resource';
 import { BadRequestException, HttpException, ConflictException, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import type { Folder, StoredFile, FileRole } from '@prisma/client';
+import { authorizeFolder } from '../authorization/resource-policy';
 import { folderAccess, folderPermissionRows, inheritedFolderRole, strongestRole, type ResourcePermission } from './folder-policy';
 import { PrismaService } from '../prisma/prisma.service';
 import type { StoredFileResponse } from '../files/file.types';
 import type { FolderContentsResponse, FolderResponse } from './folder.types';
+import { looksLikeEmail, SharingService } from '../sharing/sharing.service';
+import type { GrantResult, InvitationView } from '../sharing/sharing.types';
 
 function isUniqueConstraintError(error: unknown): boolean {
   return typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2002';
@@ -39,7 +42,7 @@ function toFileResponse(file: StoredFile): StoredFileResponse {
 
 @Injectable()
 export class FoldersService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly prisma: PrismaService, private readonly sharing: SharingService = new SharingService(prisma)) {}
 
   move(id: string, userId: string, destinationId: string | null): Promise<void> {
     return moveResource(this.prisma, 'folders', id, userId, destinationId);
@@ -56,6 +59,12 @@ export class FoldersService {
     if (code === 'P2003') throw new ConflictException('La carpeta contiene archivos o subcarpetas. Elimínalos o muévelos antes de borrar la carpeta.');
     if (code === 'P2025') throw new NotFoundException('No se encontró la carpeta.');
     throw new ServiceUnavailableException('No fue posible modificar la carpeta. Puedes reintentar.');
+  }
+
+  /** Metadatos de una carpeta que el usuario puede ver, con su rol efectivo. */
+  async folderMetadata(id: string, userId: string): Promise<FolderResponse> {
+    const { folder, role } = await authorizeFolder(this.prisma, id, userId, 'view');
+    return { ...toFolderResponse(folder), permission: role };
   }
 
   async rename(id: string, userId: string, value: string): Promise<FolderResponse> {
@@ -92,7 +101,8 @@ export class FoldersService {
   async remove(id: string, userId: string): Promise<void> {
     try {
       await this.prisma.$transaction(async (tx) => {
-        const { folder } = await folderAccess(tx, id, userId, true);
+        // La política de borrado vive en REQUIRED_ROLE.delete (ver desviación documentada allí).
+        const { folder } = await authorizeFolder(tx, id, userId, 'delete');
         const child = await tx.folder.findFirst({ where: { parentId: id } });
         const file = await tx.storedFile.findFirst({ where: { folderId: id } });
         if (child || file) throw new ConflictException('La carpeta contiene elementos, incluidos archivos en papelera.');
@@ -105,20 +115,39 @@ export class FoldersService {
     } catch (error: unknown) { this.mutationError(error); }
   }
 
-  async grantEditor(id: string, ownerId: string, identifier: string, role: FileRole = 'EDITOR'): Promise<{ userId: string }> {
+  async grantEditor(id: string, ownerId: string, identifier: string, role: FileRole = 'EDITOR'): Promise<GrantResult> {
     try {
       return await this.prisma.$transaction(async (tx) => {
         await this.accessible(tx, id, ownerId, true);
-        const value = identifier.trim().replace(/^@/u, '');
-        const users = await tx.user.findMany({ where: { id: { not: ownerId }, ...(value.includes('@') ? { email: { equals: value, mode: 'insensitive' } } : { username: { equals: value, mode: 'insensitive' } }) }, select: { id: true }, take: 2 });
+        const value = identifier.trim();
+        const lookup = value.replace(/^@/u, '');
+        const users = await tx.user.findMany({ where: { id: { not: ownerId }, ...(looksLikeEmail(value) ? { email: { equals: lookup, mode: 'insensitive' } } : { username: { equals: lookup, mode: 'insensitive' } }) }, select: { id: true }, take: 2 });
+        // Un correo sin cuenta queda como invitación pendiente de 30 días.
+        if (users.length === 0 && looksLikeEmail(value)) return await this.sharing.invite({ kind: 'folder', id }, ownerId, value, role, tx);
         if (users.length !== 1) throw new NotFoundException('No se encontró un destinatario único.');
         const userId = users[0].id;
-        await tx.folderPermission.upsert({ where: { folderId_userId: { folderId: id, userId } }, create: { folderId: id, userId, role }, update: { role } });
+        const permission = await tx.folderPermission.upsert({ where: { folderId_userId: { folderId: id, userId } }, create: { folderId: id, userId, role }, update: { role } });
         const actor = await tx.user.findUnique({ where: { id: ownerId }, select: { name: true, email: true } });
         await tx.resourceActivity.create({ data: { resourceType: 'FOLDER', resourceId: id, folderId: id, actorId: ownerId, actorName: actor?.name ?? actor?.email ?? '', action: 'ACCESS_GRANTED', detail: role } });
-        return { userId };
+        return { status: 'GRANTED' as const, role: permission.role, userId, invitationId: null, email: null, expiresAt: null };
       });
     } catch (error: unknown) { return this.mutationError(error); }
+  }
+
+  async listInvitations(id: string, ownerId: string): Promise<InvitationView[]> {
+    try {
+      await this.accessible(this.prisma, id, ownerId, true);
+      return await this.sharing.listPending({ kind: 'folder', id });
+    } catch (error: unknown) { return this.mutationError(error); }
+  }
+
+  async revokeInvitation(id: string, ownerId: string, invitationId: string): Promise<void> {
+    try {
+      await this.prisma.$transaction(async (tx) => {
+        await this.accessible(tx, id, ownerId, true);
+        await this.sharing.revoke({ kind: 'folder', id }, invitationId, tx);
+      });
+    } catch (error: unknown) { this.mutationError(error); }
   }
 
   async listEditors(id: string, ownerId: string): Promise<ResourcePermission[]> {

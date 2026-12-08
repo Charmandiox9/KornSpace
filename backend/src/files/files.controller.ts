@@ -111,6 +111,11 @@ const previewContentTypes = new Set([
 @Controller('files')
 @UseGuards(SessionJwtGuard)
 @ApiTags('Files')
+@ApiUnauthorizedResponse({ description: 'Sesión ausente o inválida.' })
+@ApiBadRequestResponse({ description: 'Identificadores, parámetros o cuerpo no válidos.' })
+@ApiNotFoundResponse({ description: 'Recurso inexistente o no accesible para la cuenta.' })
+@ApiForbiddenResponse({ description: 'El rol efectivo no permite modificar el recurso.' })
+@ApiServiceUnavailableResponse({ description: 'PostgreSQL, S3, SQS o Redis no están disponibles; la operación puede reintentarse.' })
 export class FilesController {
   constructor(private readonly filesService: FilesService, @Optional() private readonly uploads?: ManagedUploadsService, @Optional() private readonly library?: FileLibraryService) {}
 
@@ -176,7 +181,7 @@ export class FilesController {
   @ApiQuery({ name: 'folderId', required: false, format: 'uuid', description: 'Carpeta propia de destino; omitido para la raíz.' })
   @ApiHeader({ name: 'Content-Type', required: true, description: 'Tipo MIME válido del archivo.' })
   @ApiHeader({ name: 'Content-Length', required: true, description: 'Tamaño decimal positivo, igual a los bytes transmitidos.' })
-  @ApiHeader({ name: 'X-Replace-File-Id', required: false, description: 'UUID de la colisi�n confirmada. El archivo anterior pasa a la papelera s�lo despu�s de guardar el nuevo contenido.' })
+  @ApiHeader({ name: 'X-Replace-File-Id', required: false, description: 'UUID de la colisión confirmada. El archivo anterior pasa a la papelera sólo después de guardar el nuevo contenido.' })
   @ApiHeader({ name: 'X-Upload-Id', required: false, description: 'UUID único por intento. Permite consultar y cancelar la carga antes de la confirmación; no reutilizar en un reintento.' })
   @ApiCreatedResponse({ type: UploadResponseDto, description: 'Archivo pequeño guardado y disponible.' })
   @ApiAcceptedResponse({ type: UploadResponseDto, description: 'Archivo grande guardado y en procesamiento.' })
@@ -213,7 +218,7 @@ export class FilesController {
     if (operationId && !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(operationId)) {
       throw new BadRequestException('X-Upload-Id debe ser un UUID v4 válido.');
     }
-    if (replaceFileId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(replaceFileId)) throw new BadRequestException('X-Replace-File-Id no es v�lido.');
+    if (replaceFileId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(replaceFileId)) throw new BadRequestException('X-Replace-File-Id no es válido.');
     return withRequestSignal(request, response, async (signal) => {
       if (operationId && !this.uploads) throw new ServiceUnavailableException('El servicio de cargas no está disponible.');
       const result = operationId && this.uploads
