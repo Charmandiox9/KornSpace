@@ -59,7 +59,7 @@ export const translations = {
     inheritedAccess: 'Heredado de',
     manageInheritedAccess: 'Administrar en la carpeta de origen',
 
-    revokeFolderEditor: 'Revocar edición',
+    revokeFolderEditor: 'Revocar acceso',
     renameFolder: 'Renombrar carpeta',
     deleteFolder: 'Eliminar carpeta vacía',
     shareFolder: 'Compartir carpeta',
@@ -327,7 +327,7 @@ export const translations = {
     inheritedAccess: 'Inherited from',
     manageInheritedAccess: 'Manage in the source folder',
 
-    revokeFolderEditor: 'Revoke editing',
+    revokeFolderEditor: 'Revoke access',
     renameFolder: 'Rename folder',
     deleteFolder: 'Delete empty folder',
     shareFolder: 'Share folder',
