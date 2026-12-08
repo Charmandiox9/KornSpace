@@ -11,7 +11,7 @@ import { GraphQLError } from 'graphql';
 import { SessionJwtGuard } from '../src/auth/session-jwt.guard';
 import { FileLibraryResolver } from '../src/files/file-library.resolver';
 import { FileLibraryService } from '../src/files/file-library.service';
-import { FolderResolver } from '../src/folders/folder.resolver';
+import { FoldersResolver } from '../src/folders/folders.resolver';
 import { FoldersService } from '../src/folders/folders.service';
 import { graphqlExposure } from '../src/graphql.config';
 import { PrismaService } from '../src/prisma/prisma.service';
@@ -56,7 +56,7 @@ describe('Consultas GraphQL de metadatos (PostgreSQL)', { skip: databaseSkip }, 
     prisma = await openDatabase();
     const moduleRef = await Test.createTestingModule({
       imports: [GraphQLModule.forRoot<ApolloDriverConfig>({ driver: ApolloDriver, autoSchemaFile: true, context: ({ req, res }: { req: unknown; res: unknown }) => ({ req, res }) })],
-      providers: [FolderResolver, FileLibraryResolver, FoldersService, FileLibraryService, SharingService, { provide: PrismaService, useValue: prisma }],
+      providers: [FoldersResolver, FileLibraryResolver, FoldersService, FileLibraryService, SharingService, { provide: PrismaService, useValue: prisma }],
     }).overrideGuard(SessionJwtGuard).useValue(guard).compile();
     app = moduleRef.createNestApplication();
     await app.listen(0, '127.0.0.1');

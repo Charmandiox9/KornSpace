@@ -4,6 +4,21 @@ import type { StoredFile, StoredFolder, ItemPreference, ItemOrganizationPatch, S
 import type { TranslationCatalog } from './i18n';
 import type { Language, Theme } from './preferences';
 
+export interface WorkspaceDialogHeadingProps {
+  id: string;
+  title: string;
+  icon: ReactNode;
+  resource?: string;
+  warning?: boolean;
+}
+
+export interface FileEmptyStateProps {
+  heading: string;
+  description: string;
+  uploadLabel: string;
+  onUpload?: () => void;
+}
+
 export interface ActionButtonProps {
   ariaLabel: string;
   children: ReactNode;
@@ -30,6 +45,8 @@ export interface LocationItem {
 }
 
 export interface WorkspaceHeaderProps {
+  dropTargetId?: string | null;
+  isDragging?: boolean;
   copy: TranslationCatalog;
   /** De la raíz a la carpeta actual; el último elemento es la ubicación actual. */
   location: LocationItem[];
@@ -39,6 +56,8 @@ export interface WorkspaceHeaderProps {
   onUploadFolderClick?: () => void;
   /** Si no se pasa, el botón de crear carpeta no se muestra. */
   onCreateFolder?: () => void;
+  detailsOpen?: boolean;
+  onToggleDetails?: () => void;
 }
 
 export interface CreateFolderDialogProps {
@@ -117,7 +136,6 @@ export interface FolderActionDialogProps {
 
 export interface FilesPageProps {
   collapsibleSections?: boolean;
-  listView?: boolean;
   initialSortOrder?: SortOrder;
   foldersLabel?: string;
   filesLabel?: string;
@@ -140,7 +158,7 @@ export interface FilesPageProps {
   initialTrash?: boolean;
   notice: string;
   apiUrl: (path: string) => string;
-  onUpload: (files: File[], folderId: string | null) => void;
+  onUpload: (files: File[], folderId: string | null, destinationName?: string) => void;
   onUploadDirectory: (files: File[]) => void;
   onNavigate: (folderId: string | null) => void;
   onMoveToTrash: (file: StoredFile) => void;
@@ -175,6 +193,8 @@ export interface FileViewerProps {
   apiUrl: (path: string) => string;
   onClose: () => void;
   onDelete: () => void;
+  onPrevious?: () => void;
+  onNext?: () => void;
 }
 
 export interface SessionProviderProps {
@@ -191,6 +211,8 @@ export interface ShareAccessListProps {
   copy: TranslationCatalog;
   refreshKey?: number;
   onChanged: () => Promise<void>;
+  showHeading?: boolean;
+  avatarOnly?: boolean;
 }
 
 export interface ItemOrganizeMenuProps {
@@ -204,3 +226,8 @@ export interface MotionControlProps { copy: TranslationCatalog; }
 export interface MascotSceneProps { copy: TranslationCatalog; theme: Theme; }
 export interface MascotSceneHandle { setMotion: (enabled: boolean) => void; setTheme: (dark: boolean) => void; dispose: () => void; }
 export interface MascotSceneOptions { dark: boolean; motion: boolean; onUnavailable?: () => void; }
+
+export interface FileStatusBadgeProps {
+  status: StoredFile['status'];
+  copy: TranslationCatalog;
+}

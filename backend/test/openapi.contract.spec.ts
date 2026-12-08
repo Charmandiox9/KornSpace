@@ -24,6 +24,15 @@ interface OperationView {
 
 /** Complete REST contract for files, folders and sharing. Update it together with the controllers and docs/rest-api.md. */
 const EXPECTED_ROUTES = [
+  'GET /api/files/{id}/activity',
+  'GET /api/folders/{id}/activity',
+  'POST /api/files/uploads/{operationId}',
+  'POST /api/files/uploads/{operationId}/complete',
+  'POST /api/files/{id}/move',
+  'POST /api/folders/{id}/move',
+  'PUT /api/files/uploads/{operationId}/parts/{partNumber}',
+  'PUT /api/files/{id}/description',
+  'PUT /api/folders/{id}/description',
   'DELETE /api/files/{id}/invitations/{invitationId}',
   'DELETE /api/files/{id}/permanent',
   'DELETE /api/files/{id}/permissions/{userId}',

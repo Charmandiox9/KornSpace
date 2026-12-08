@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, truncate, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
@@ -124,6 +124,7 @@ test('session navigation and multiple uploads in a real browser with a simulated
     const dropFolder = { id: 'drop-target', name: 'Drop destination', ownerId: user.id, parentId: null, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' };
     const emptyFolder = { ...dropFolder, id: 'empty-folder', name: 'Empty folder' };
     let emptyFolderExists = true;
+    let forceReaderPresentation = false;
     let folderDeleteAttempts = 0;
     const uploads = [];
     const itemPreferences = new Map();
@@ -133,6 +134,7 @@ test('session navigation and multiple uploads in a real browser with a simulated
     const peer = { userId: '44444444-4444-4444-8444-444444444444', username: 'recipient', email: 'peer@example.test', name: 'Recipient' };
     const trashedRecords = [];
     const operations = new Map();
+    const multipartAttempts = new Map();
     const interceptionErrors = [];
     let sessionChecks = 0;
     let refreshes = 0;
@@ -145,6 +147,18 @@ test('session navigation and multiple uploads in a real browser with a simulated
       response.setHeader('Access-Control-Allow-Origin', origin);
       response.setHeader('Access-Control-Allow-Credentials', 'true');
       response.setHeader('Content-Type', 'application/json');
+      const part = /^\/api\/files\/uploads\/([^/]+)\/parts\/(\d+)$/.exec(url.pathname);
+      if (part) {
+        const upload = multipartAttempts.get(part[1]);
+        let received = 0;
+        request.on('data', (chunk) => { received += chunk.length; });
+        request.on('end', () => {
+          if (!upload || Number(part[2]) !== upload.sizes.length + 1) { response.writeHead(400).end(); return; }
+          upload.sizes.push(received);
+          response.writeHead(204).end();
+        });
+        return;
+      }
       request.on('aborted', () => operations.set(operationId, { phase: 'cancelled', file: null, asynchronous: false }));
       request.resume();
       request.on('end', () => {
@@ -177,9 +191,18 @@ test('session navigation and multiple uploads in a real browser with a simulated
           itemPreferences.set(key, { starred: false, shortcut: false, color: 'DEFAULT', id, kind, ...itemPreferences.get(key), ...JSON.parse(event.request.postData) }); status = 204;
         }
         else if (url.pathname === '/graphql') {
-          const query = JSON.parse(event.request.postData).query;
+          const graphQLRequest = JSON.parse(event.request.postData);
+          const query = graphQLRequest.query;
           const own = [...records, ...trashedRecords.map(file => ({ ...file, deletedAt: file.deletedAt ?? '2026-01-02T00:00:00.000Z' }))].filter(file => file.ownerId === user.id);
-          body = query.includes('storageUsage') ? { data: { storageUsage: { totalBytes: own.reduce((sum, file) => sum + file.sizeBytes, 0), trashBytes: own.filter(file => file.deletedAt).reduce((sum, file) => sum + file.sizeBytes, 0), files: own } } } : { data: { all: records, recent: records.filter(file => file.openedAt) } };
+          if (query.includes('folderContents')) {
+            listChecks += 1;
+            const folderId = graphQLRequest.variables?.parentId ?? null;
+            const folderView = (folder) => forceReaderPresentation ? { ...folder, permission: 'READER' } : { ...folder, permission: 'OWNER' };
+            body = { data: { folderContents: { folder: folderId ? folderView(dropFolder) : null, breadcrumbs: [], folders: folderId ? [] : [folderView(dropFolder), ...(emptyFolderExists ? [folderView(emptyFolder)] : [])], files: records.filter(record => (record.folderId ?? null) === folderId).map(file => forceReaderPresentation ? { ...file, permission: 'READER' } : file) } } };
+            if (query.includes('all: fileLibrary')) body.data.all = records;
+          } else if (query.includes('storageUsage')) {
+            body = { data: { storageUsage: { totalBytes: own.reduce((sum, file) => sum + file.sizeBytes, 0), trashBytes: own.filter(file => file.deletedAt).reduce((sum, file) => sum + file.sizeBytes, 0), files: own } } };
+          } else body = { data: { all: records, recent: records.filter(file => file.openedAt) } };
         }
         else if (event.request.method === 'GET' && url.pathname.endsWith('/recipients')) {
           const identifier = (url.searchParams.get('identifier') ?? '').toLowerCase();
@@ -228,15 +251,34 @@ test('session navigation and multiple uploads in a real browser with a simulated
           else status = 404;
         }
         else if (url.pathname === '/api/files/trash' && event.request.method === 'GET') { body = trashedRecords; }
-        else if (url.pathname === '/api/folders') { listChecks += 1; const folderId = url.searchParams.get('parentId'); body = { folder: folderId ? dropFolder : null, breadcrumbs: [], folders: folderId ? [] : [dropFolder, ...(emptyFolderExists ? [emptyFolder] : [])], files: records.filter(record => (record.folderId ?? null) === folderId) }; }
+        else if (url.pathname === '/api/folders') { listChecks += 1; const folderId = url.searchParams.get('parentId'); const folderView = (folder) => forceReaderPresentation ? { ...folder, permission: 'READER' } : folder; body = { folder: folderId ? folderView(dropFolder) : null, breadcrumbs: [], folders: folderId ? [] : [folderView(dropFolder), ...(emptyFolderExists ? [folderView(emptyFolder)] : [])], files: records.filter(record => (record.folderId ?? null) === folderId).map(file => forceReaderPresentation ? { ...file, permission: 'READER' } : file) }; }
         else if (event.request.method === 'GET' && /^\/api\/files\/[^/]+$/.test(url.pathname) && !url.pathname.endsWith('/trash')) { rawBody = '<script>window.previewExecuted = true</script> KornSpace text preview'; }
         else if (url.pathname.startsWith('/api/files/uploads/')) {
-          const id = url.pathname.split('/').at(-1);
-          const current = operations.get(id);
-          if (event.request.method === 'DELETE' && (!current || current.phase === 'uploading')) {
-            operations.set(id, { phase: 'cancelled', file: null, asynchronous: false });
+          const [, , , , id, step] = url.pathname.split('/');
+          if (event.request.method === 'PUT' && step === 'parts') {
+            await cdp.send('Fetch.continueRequest', { requestId: event.requestId, url: `${uploadOrigin}${url.pathname}` });
+            return;
           }
-          body = operations.get(id) ?? { phase: 'failed', file: null, asynchronous: false };
+          const current = operations.get(id);
+          if (event.request.method === 'POST' && !step) {
+            const file = JSON.parse(event.request.postData);
+            multipartAttempts.set(id, { ...file, sizes: [] });
+            operations.set(id, { phase: 'uploading', file: null, asynchronous: false });
+            status = 201;
+            body = { partSizeBytes: 16 * 1024 * 1024 };
+          } else if (event.request.method === 'POST' && step === 'complete') {
+            const upload = multipartAttempts.get(id);
+            const file = { id: String(++nextFileId), name: upload.name, contentType: upload.contentType, sizeBytes: upload.sizeBytes, folderId: upload.folderId, ownerId: user.id, status: 'PROCESSING', checksum: null, deletedAt: null, createdAt: '2026-01-01T00:00:00.000Z' };
+            records.push(file);
+            body = { file, asynchronous: true };
+            operations.set(id, { phase: 'completed', ...body });
+            status = 202;
+          } else {
+            if (event.request.method === 'DELETE' && (!current || current.phase === 'uploading')) {
+              operations.set(id, { phase: 'cancelled', file: null, asynchronous: false });
+            }
+            body = operations.get(id) ?? { phase: 'failed', file: null, asynchronous: false };
+          }
         }
         else if (event.request.method === 'POST') {
           const name = url.searchParams.get('name');
@@ -281,6 +323,17 @@ test('session navigation and multiple uploads in a real browser with a simulated
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
     await cdp.send('Fetch.enable', { patterns: [{ urlPattern: `${origin}/api/*` }, { urlPattern: `${origin}/graphql` }] });
 
+    if (process.env.PERFORMANCE_SMOKE === '1') {
+      records.push({ id: 'perf-file', name: 'performance.txt', contentType: 'text/plain', sizeBytes: 4, status: 'AVAILABLE', checksum: null, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z', ownerId: user.id, ownerName: user.name, folderId: null, folderName: null, openedAt: '2026-01-02T00:00:00.000Z', permission: 'OWNER' });
+      await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: `window.partialLibraryPaint = false; new MutationObserver(() => { if (document.querySelector('[data-entry="perf-file"]') && !document.querySelector('[data-entry="drop-target"]')) window.partialLibraryPaint = true; }).observe(document, { childList: true, subtree: true });` });
+      await cdp.send('Page.navigate', { url: `${origin}/home` });
+      await until(() => evaluate(`Boolean(document.querySelector('[data-entry="perf-file"]')) && Boolean(document.querySelector('[data-entry="drop-target"]'))`), 'atomic home snapshot');
+      assert.equal(await evaluate('window.partialLibraryPaint'), false);
+      assert.equal(listChecks, 1, 'one combined metadata request on initial home load');
+      assert.deepEqual(interceptionErrors, []);
+      return;
+    }
+
     await t.test('keeps one session check across 404, home, login redirect and files; reload checks again', async () => {
       await cdp.send('Page.navigate', { url: `${origin}/unknown-page` });
       await until(() => evaluate("Boolean(document.querySelector('section a[href=\"/\"]'))"), '404 hydration');
@@ -304,6 +357,114 @@ test('session navigation and multiple uploads in a real browser with a simulated
       const { nodeId } = await cdp.send('DOM.querySelector', { nodeId: root.nodeId, selector: 'input[type=file]' });
       await cdp.send('DOM.setFileInputFiles', { nodeId, files: filenames });
     };
+
+    if (process.env.NOTIFICATION_SMOKE === '1') {
+      await t.test('splits a large executable and confirms processing only after all parts', async () => {
+        const partSize = 16 * 1024 * 1024;
+        const size = process.env.NEXT_PUBLIC_FILE_MAX_SIZE_BYTES === '100000000' ? 2 * partSize + 7 : 218 * 1024 * 1024;
+        const filename = path.join(temporaryDirectory, 'multipart.exe');
+        await writeFile(filename, '');
+        await truncate(filename, size);
+        await selectFiles([filename]);
+        const selector = '[data-upload-name="multipart.exe"][data-upload-state="processing"]';
+        await until(() => evaluate(`Boolean(document.querySelector(${JSON.stringify(selector)}))`), 'multipart processing');
+        const expectedSizes = Array.from({ length: Math.ceil(size / partSize) }, (_, index) => Math.min(partSize, size - index * partSize));
+        assert.deepEqual([...multipartAttempts.values()].find((upload) => upload.name === 'multipart.exe')?.sizes, expectedSizes);
+        assert.ok(!uploads.includes('multipart.exe'), 'the single-request endpoint was bypassed');
+        await evaluate(`document.querySelector(${JSON.stringify(selector)}).querySelector('button').click()`);
+        await until(() => evaluate(`!document.querySelector(${JSON.stringify(selector)})`), 'multipart notice dismissed');
+      });
+
+      if (process.env.NEXT_PUBLIC_FILE_MAX_SIZE_BYTES === '100000000') {
+        await t.test('shows the configured limit before attempting a large upload', async () => {
+          const filename = path.join(temporaryDirectory, 'setup.exe');
+          await writeFile(filename, '');
+          await truncate(filename, 218_000_000);
+          await selectFiles([filename]);
+          const notification = '[data-upload-name="setup.exe"][data-upload-state="invalid"]';
+          await until(() => evaluate(`document.querySelector(${JSON.stringify(notification)})?.textContent.includes('El tamaño máximo es 100 MB.')`), 'deployment upload limit');
+          assert.deepEqual(uploads, []);
+          await evaluate(`document.querySelector(${JSON.stringify(notification)}).querySelector('button').click()`);
+          await until(() => evaluate(`!document.querySelector(${JSON.stringify(notification)})`), 'upload limit notice dismissed');
+        });
+      }
+
+      await t.test('routine folder renaming uses a discreet confirmation without the mascot', async () => {
+        await until(() => evaluate("Boolean(document.querySelector('[data-entry=empty-folder] summary'))"), 'folder action menu');
+        await evaluate("document.querySelector('[data-entry=empty-folder] summary').click()");
+        await evaluate("document.querySelector('[aria-label=\"Renombrar carpeta: Empty folder\"]').click()");
+        await until(() => evaluate("Boolean(document.querySelector('dialog[open] input'))"), 'rename dialog');
+        await evaluate("(() => { const input = document.querySelector('dialog input'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'Renamed folder'); input.dispatchEvent(new Event('input', { bubbles: true })); })()");
+        await evaluate("document.querySelector('dialog form').requestSubmit()");
+        await until(() => evaluate("Array.from(document.querySelectorAll('[data-sileo-toast]')).some(toast => toast.textContent.includes('Carpeta actualizada.'))"), 'rename confirmation');
+        assert.equal(await evaluate("Array.from(document.querySelectorAll('[data-sileo-toast]')).find(toast => toast.textContent.includes('Carpeta actualizada.')).querySelector('[data-rooster-notification]') === null"), true);
+        await until(() => evaluate("document.querySelectorAll('[data-sileo-toast]').length === 0"), 'routine notification dismissed', 12000);
+      });
+
+      await t.test('confirms permission updates immediately and shows the toast after closing the share dialog', async () => {
+        directFolderGrants.set(dropFolder.id, new Map([[peer.userId, 'READER']]));
+        await until(() => evaluate(`Boolean(document.querySelector('[data-entry="drop-target"] summary'))`), 'folder action menu');
+        await evaluate(`document.querySelector('[data-entry="drop-target"] summary').click()`);
+        await evaluate(`document.querySelector('[aria-label="Compartir carpeta: Drop destination"]').click()`);
+        const selector = 'dialog select[aria-label="Permiso: peer@example.test"]';
+        await until(() => evaluate(`!document.querySelector(${JSON.stringify(selector)})?.disabled && Boolean(document.querySelector(${JSON.stringify(selector)}))`), 'existing recipient');
+        await evaluateFunction(`function (selector) { const field = document.querySelector(selector); field.value = 'EDITOR'; field.dispatchEvent(new Event('change', { bubbles: true })); }`, selector);
+        await until(() => evaluate(`Array.from(document.querySelectorAll('dialog[open] [role=status]')).some(status => status.textContent === 'Permisos actualizados.')`), 'inline permission confirmation');
+        assert.equal(directFolderGrants.get(dropFolder.id)?.get(peer.userId), 'EDITOR');
+        await evaluate(`Array.from(document.querySelectorAll('dialog button')).find(button => button.textContent === 'Hecho').click()`);
+        await until(() => evaluate(`Array.from(document.querySelectorAll('[data-sileo-toast]')).some(toast => toast.textContent.includes('Permisos actualizados.'))`), 'permission toast after close');
+        directFolderGrants.delete(dropFolder.id);
+      });
+
+      await t.test('branded notifications preserve concurrent progress and adapt to themes, mobile and reduced motion', async () => {
+        const names = ['toast-brand-one.txt', 'toast-brand-two.txt'];
+        const paths = names.map((name) => path.join(temporaryDirectory, name));
+        await Promise.all(paths.map((filename) => writeFile(filename, Buffer.alloc(1024 * 1024, 'x'))));
+        await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: 128 * 1024 });
+        await selectFiles(paths);
+        await until(() => evaluate("document.querySelectorAll('[data-upload-group] [role=progressbar]').length === 2"), 'concurrent progress');
+        await until(() => evaluate("Boolean(document.querySelector('[data-rooster-notification=uploading]'))"), 'rooster carrying upload');
+        const capture = async (suffix) => {
+          if (!process.env.UPLOAD_SCREENSHOT_PATH) return;
+          const screenshot = await cdp.send('Page.captureScreenshot', { format: 'png' });
+          await writeFile(process.env.UPLOAD_SCREENSHOT_PATH.replace(/\.png$/u, `-${suffix}.png`), Buffer.from(screenshot.data, 'base64'));
+        };
+        assert.equal(await evaluate("document.querySelector('[data-rooster-notification=uploading]').dataset.roosterPose"), 'carrying');
+        await capture('dark');
+        await evaluate("document.documentElement.dataset.theme = 'light'");
+        await until(() => evaluate("document.querySelector('[data-sileo-viewport]')?.dataset.theme === 'light'"), 'light theme');
+        await capture('light');
+        await cdp.send('Emulation.setDeviceMetricsOverride', { width: 360, height: 780, deviceScaleFactor: 1, mobile: true });
+        await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+        await until(() => evaluate("Array.from(document.querySelectorAll('[data-sileo-toast]:not([data-exiting=true])')).every(toast => { const r = toast.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth; })"), 'mobile notification layout');
+        const bounds = await evaluate("Array.from(document.querySelectorAll('[data-sileo-toast]:not([data-exiting=true])')).map(toast => { const r = toast.getBoundingClientRect(); return { left: r.left, right: r.right }; })");
+        assert.ok(bounds.length > 0 && bounds.every((r) => r.left >= 0 && r.right <= 360), JSON.stringify(bounds));
+        assert.equal(await evaluate("Array.from(document.querySelectorAll('[data-rooster-notification] *')).every(node => getComputedStyle(node).animationName === 'none')"), true);
+        assert.equal(await evaluate("(() => { const r = document.querySelector('[data-upload-notification]').getBoundingClientRect(); return Boolean(document.elementFromPoint(r.left + 8, r.top + 10)?.closest('[data-sileo-toast]')); })()"), true, 'sidebar must not obscure notification content');
+        await capture('mobile');
+        const cancel = "document.querySelector('[data-upload-notification] button[aria-labelledby*=cancel]')";
+        assert.equal(await evaluate(`Boolean(${cancel})`), true);
+        await evaluate(`${cancel}.click()`);
+        await until(() => evaluate("Boolean(document.querySelector('[data-upload-state=cancelled]'))"), 'cancelled upload');
+        await until(() => evaluate("Array.from(document.querySelectorAll('[data-upload-state=cancelled] button')).some(button => button.innerText.includes('Reintentar'))"), 'retry control');
+        await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+        await evaluate("Array.from(document.querySelectorAll('[data-upload-state=cancelled] button')).find(button => button.innerText.includes('Reintentar')).click()");
+        await until(() => names.every((name) => records.some((record) => record.name === name)), 'both uploads completed');
+        await until(() => evaluate("Boolean(document.querySelector('[data-rooster-notification=success]'))"), 'success rooster');
+        assert.equal(await evaluate("document.querySelector('[data-rooster-notification=success]').dataset.roosterPose"), 'celebrating');
+        assert.equal(await evaluate("Array.from(document.querySelectorAll('[data-sileo-header-inner][data-layer=prev]')).every(node => getComputedStyle(node).display === 'none')"), true, 'reduced motion shows only the current status');
+        await capture('success');
+        const invalid = path.join(temporaryDirectory, 'brand-empty.txt');
+        await writeFile(invalid, '');
+        await selectFiles([invalid]);
+        await until(() => evaluate("Boolean(document.querySelector('[data-upload-state=invalid]'))"), 'validation warning');
+        await until(() => evaluate("Boolean(document.querySelector('[data-rooster-notification=warning]'))"), 'warning rooster');
+        assert.equal(await evaluate("document.querySelector('[data-rooster-notification=warning]').dataset.roosterPose"), 'helping');
+        assert.equal(await evaluate("document.querySelectorAll('[data-upload-toaster]').length"), 1);
+        assert.deepEqual(interceptionErrors, []);
+      });
+      return;
+    }
 
     await t.test('supports keyboard selection, multiple files, independent validation and partial failures', async () => {
       await cdp.send('Page.setInterceptFileChooserDialog', { enabled: true });
@@ -385,6 +546,7 @@ test('session navigation and multiple uploads in a real browser with a simulated
       })()`);
       await until(() => records.some(record => record.name === 'global-drop.txt'), 'sidebar drop upload');
       assert.deepEqual(uploadDestinations.filter(item => item.name === 'global-drop.txt'), [{ name: 'global-drop.txt', folderId: null }]);
+      await until(() => evaluate('Array.from(document.querySelectorAll("[data-upload-notification]")).find(item => item.dataset.uploadName === "global-drop.txt")?.querySelector("[data-upload-destination]")?.textContent.includes("Mi Unidad")'), 'root destination shown in upload notification');
       await until(() => evaluate('Boolean(document.querySelector("[data-upload-folder-id]"))'), 'folder card after refresh');
       await evaluate(`(() => {
         const transfer = new DataTransfer();
@@ -398,6 +560,7 @@ test('session navigation and multiple uploads in a real browser with a simulated
       await evaluate(`document.querySelector('[data-upload-folder-id] svg path').dispatchEvent(new DragEvent('drop', { dataTransfer: window.folderDropTransfer, bubbles: true, cancelable: true }))`);
       await until(() => records.some(record => record.name === 'folder-drop.txt'), 'folder drop upload');
       assert.deepEqual(uploadDestinations.filter(item => item.name === 'folder-drop.txt'), [{ name: 'folder-drop.txt', folderId: dropFolder.id }]);
+      await until(() => evaluate('Array.from(document.querySelectorAll("[data-upload-notification]")).find(item => item.dataset.uploadName === "folder-drop.txt")?.querySelector("[data-upload-destination]")?.textContent.includes("Drop destination")'), 'folder destination shown in upload notification');
       await until(() => evaluate('!document.querySelector("[data-file-drop-overlay]")'), 'drop indicator cleared');
       await until(() => evaluate('Boolean(document.querySelector("[data-upload-folder-id]"))'), 'folder card available');
       await evaluate('document.querySelector("[data-upload-folder-id]").click()');
@@ -405,6 +568,20 @@ test('session navigation and multiple uploads in a real browser with a simulated
       await until(() => evaluate('document.querySelector("[aria-labelledby=files-heading]").textContent.includes("folder-drop.txt")'), 'file stored in target folder');
       await evaluate('document.querySelector("nav[aria-label=Ubicación] button").click()');
       await until(() => evaluate('document.querySelector("#workspace-title").textContent === "Mi Unidad"'), 'return to root');
+
+      forceReaderPresentation = true;
+      await evaluate('document.querySelector("[data-upload-folder-id=drop-target]").click()');
+      await until(() => evaluate('document.querySelector("#workspace-title").textContent === "Drop destination"'), 'open shared folder as reader');
+      await evaluate('document.querySelector("nav[aria-label=Ubicación] button").click()');
+      await until(() => evaluate('document.querySelector("#workspace-title").textContent === "Mi Unidad" && Boolean(document.querySelector("[data-upload-folder-id=drop-target]"))'), 'return to reader root');
+      await evaluate('document.querySelector("summary[aria-label=\"Acciones de la carpeta: Drop destination\"]").click()');
+      assert.equal(await evaluate('document.querySelector("summary[aria-label=\"Acciones de la carpeta: Drop destination\"]").parentElement.querySelector("button[aria-label*=Renombrar]").disabled'), true);
+      assert.equal(await evaluate('document.querySelector("summary[aria-label=\"Acciones de la carpeta: Drop destination\"]").parentElement.querySelector("button[aria-label*=Eliminar]").disabled'), true);
+      await evaluate('document.querySelector("summary[aria-label=\"Acciones de la carpeta: Drop destination\"]").click()');
+      await evaluate('document.querySelector("summary[aria-label=\"Acciones del archivo: global-drop.txt\"]").click()');
+      assert.equal(await evaluate('Array.from(document.querySelector("summary[aria-label=\"Acciones del archivo: global-drop.txt\"]").parentElement.querySelectorAll("button")).find(button => button.textContent.includes("Renombrar")).disabled'), true);
+      assert.equal(await evaluate('Array.from(document.querySelector("summary[aria-label=\"Acciones del archivo: global-drop.txt\"]").parentElement.querySelectorAll("button")).find(button => button.textContent.includes("Eliminar")).disabled'), true);
+      forceReaderPresentation = false;
     });
 
     const openFolderMenu = async (name) => {

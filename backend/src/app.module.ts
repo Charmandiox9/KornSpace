@@ -30,6 +30,7 @@ interface GraphQLContextInput {
       autoSchemaFile: true,
       sortSchema: true,
       ...graphqlExposure(),
+      graphiql: process.env.NODE_ENV === 'development',
       context: ({ req, res }: GraphQLContextInput) => ({ req, res }),
     }),
   ],
